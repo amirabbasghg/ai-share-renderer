@@ -143,6 +143,40 @@ test("POST /api/gemini-rpc validates HTTP method and shareId", async () => {
   }
 });
 
+test("POST /api/chatgpt-share validates HTTP method, shareId, and shareType", async () => {
+  const app = await startTestServer();
+  try {
+    const getRes = await fetch(`${app.baseUrl}/api/chatgpt-share`);
+    assert.equal(getRes.status, 405);
+
+    const missingIdRes = await fetch(`${app.baseUrl}/api/chatgpt-share`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(missingIdRes.status, 400);
+
+    const badIdRes = await fetch(`${app.baseUrl}/api/chatgpt-share`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ shareId: "../etc/passwd" }),
+    });
+    assert.equal(badIdRes.status, 400);
+
+    const badTypeRes = await fetch(`${app.baseUrl}/api/chatgpt-share`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        shareType: "evil",
+        shareId: "6b02f5a6-8cc8-83ed-b0d4-83f4b7662d81",
+      }),
+    });
+    assert.equal(badTypeRes.status, 400);
+  } finally {
+    await app.close();
+  }
+});
+
 test("GET /?url=... extracts Gemini conversation via RPC proxy, stores HTML in KV, and serves it at chatUrl", async () => {
   const shareId = "abc123XYZ789";
   const mockRpcServer = http.createServer((req, res) => {
@@ -204,34 +238,35 @@ test("GET /?url=... extracts Gemini conversation via RPC proxy, stores HTML in K
 
 test("GET /?url=https://chatgpt.com/share/... extracts ChatGPT conversation for Instant View and PDF", async () => {
   const shareId = "6b02f5a6-8cc8-83ed-b0d4-83f4b7662d81";
-  const mockFetch = async () =>
-    new Response(
-      JSON.stringify({
-        title: "گفتگوی تست چت‌جی‌پی‌تی",
-        linear_conversation: [
-          {
-            message: {
-              author: { role: "user" },
-              recipient: "all",
-              content: { content_type: "text", parts: ["سلام چت‌جی‌پی‌تی"] },
-              create_time: 1700000010,
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes("/api/chatgpt-share")) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          title: "گفتگوی تست چت‌جی‌پی‌تی",
+          extractionMethod: "vercel_proxy_backend_json",
+          messages: [
+            {
+              role: "user",
+              text: "سلام چت‌جی‌پی‌تی",
+              createdAt: "2023-11-14T22:13:30.000Z",
+              media: [],
             },
-          },
-          {
-            message: {
-              author: { role: "assistant" },
-              recipient: "all",
-              content: {
-                content_type: "text",
-                parts: ["سلام! فرمول: $a^2 + b^2 = c^2$ \ue200cite\ue202turn0search0\ue201"],
-              },
-              create_time: 1700000012,
+            {
+              role: "assistant",
+              text: "سلام! فرمول: $a^2 + b^2 = c^2$",
+              createdAt: "2023-11-14T22:13:32.000Z",
+              media: [],
             },
-          },
-        ],
-      }),
-      { status: 200, headers: { "Content-Type": "application/json" } }
-    );
+          ],
+          media: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response("Unexpected fetch", { status: 500 });
+  };
 
   const app = await startTestServer({ fetchImpl: mockFetch });
 

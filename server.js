@@ -4,6 +4,7 @@ import worker from "./gemini-renderer/src/index.js";
 import { renderConversationHtml } from "./gemini-renderer/src/rendering/conversation.js";
 import { escapeHtml } from "./gemini-renderer/src/utils/escape.js";
 import geminiRpcHandler from "./gemini-rpc-proxy/api/gemini-rpc.js";
+import chatgptShareHandler from "./gemini-rpc-proxy/api/chatgpt-share.js";
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = "0.0.0.0";
@@ -340,7 +341,7 @@ function readBody(req) {
   });
 }
 
-async function handleRpcProxyRoute(req, res) {
+async function handleVercelStyleRoute(handler, req, res) {
   let body = undefined;
   if (req.method !== "GET" && req.method !== "HEAD") {
     const raw = (await readBody(req)).toString("utf8");
@@ -376,7 +377,7 @@ async function handleRpcProxyRoute(req, res) {
     },
   };
 
-  await geminiRpcHandler(fakeReq, fakeRes);
+  await handler(fakeReq, fakeRes);
 }
 
 function buildRequestUrl(req) {
@@ -427,7 +428,12 @@ export function createAppServer({ rpcProxyUrl, kv, fetchImpl, renderToken } = {}
       }
 
       if (requestUrl.pathname === "/api/gemini-rpc") {
-        await handleRpcProxyRoute(req, res);
+        await handleVercelStyleRoute(geminiRpcHandler, req, res);
+        return;
+      }
+
+      if (requestUrl.pathname === "/api/chatgpt-share") {
+        await handleVercelStyleRoute(chatgptShareHandler, req, res);
         return;
       }
 

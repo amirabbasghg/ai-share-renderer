@@ -9,7 +9,10 @@ import {
   extractMessagesFromLegacyPayload,
   parseTurboStreamHtml,
 } from "../src/chatgpt/parse.js";
-import { extractChatGpt } from "../src/chatgpt/extract.js";
+import {
+  extractChatGpt,
+  resolveChatGptProxyUrl,
+} from "../src/chatgpt/extract.js";
 import { renderConversationHtml } from "../src/rendering/conversation.js";
 
 function encodeTurboStreamHtml(data) {
@@ -206,3 +209,140 @@ test("extractChatGpt falls back to turbo-stream HTML when backend JSON fails", a
   assert.ok(rendered.includes("🤖 ChatGPT"));
   assert.ok(rendered.includes("ChatGPT shared conversation"));
 });
+
+test("resolveChatGptProxyUrl prefers CHATGPT_PROXY and auto-derives from GEMINI_RPC_PROXY", () => {
+  assert.equal(
+    resolveChatGptProxyUrl({
+      GEMINI_RPC_PROXY: "https://my-proxy.vercel.app/api/gemini-rpc",
+    }),
+    "https://my-proxy.vercel.app/api/chatgpt-share"
+  );
+
+  assert.equal(
+    resolveChatGptProxyUrl({
+      GEMINI_RPC_PROXY: "https://my-proxy.vercel.app/api/gemini-rpc",
+      CHATGPT_PROXY: "https://custom.example.com/chatgpt",
+    }),
+    "https://custom.example.com/chatgpt"
+  );
+
+  assert.equal(resolveChatGptProxyUrl({}), null);
+  assert.equal(resolveChatGptProxyUrl({ GEMINI_RPC_PROXY: "not-a-url" }), null);
+});
+
+test("extractChatGpt uses proxy first and falls back to direct route when proxy fails", async () => {
+  const shareUrl = "https://chatgpt.com/share/6b02f5a6-8cc8-83ed-b0d4-83f4b7662d81";
+  const calls = [];
+
+  const proxySuccessFetch = async (url, init) => {
+    calls.push({ url: String(url), method: init?.method });
+    assert.equal(String(url), "https://my-proxy.vercel.app/api/chatgpt-share");
+    assert.equal(init?.method, "POST");
+    return Response.json({
+      success: true,
+      title: "Proxy Title",
+      extractionMethod: "vercel_proxy_backend_json",
+      messages: [
+        { role: "user", text: "Hello from proxy", createdAt: null, media: [] },
+        { role: "assistant", text: "Reply from proxy", createdAt: null, media: [] },
+      ],
+      media: [],
+    });
+  };
+
+  const viaProxy = await extractChatGpt(shareUrl, {
+    GEMINI_RPC_PROXY: "https://my-proxy.vercel.app/api/gemini-rpc",
+    fetchImpl: proxySuccessFetch,
+  });
+  assert.equal(viaProxy.extractionMethod, "vercel_proxy_backend_json");
+  assert.equal(viaProxy.title, "Proxy Title");
+  assert.equal(viaProxy.messages.length, 2);
+  assert.equal(calls.length, 1);
+
+  const fallbackFetch = async (url) => {
+    const u = String(url);
+    if (u.includes("/api/chatgpt-share")) {
+      return new Response("Not Found", { status: 404 });
+    }
+    if (u.includes("/backend-api/share/")) {
+      return Response.json({
+        title: "Direct Fallback",
+        linear_conversation: [
+          {
+            message: {
+              author: { role: "user" },
+              content: { content_type: "text", parts: ["Direct Q"] },
+            },
+          },
+          {
+            message: {
+              author: { role: "assistant" },
+              content: { content_type: "text", parts: ["Direct A"] },
+            },
+          },
+        ],
+      });
+    }
+    return new Response("Forbidden", { status: 403 });
+  };
+
+  const viaDirect = await extractChatGpt(shareUrl, {
+    GEMINI_RPC_PROXY: "https://my-proxy.vercel.app/api/gemini-rpc",
+    fetchImpl: fallbackFetch,
+  });
+  assert.equal(viaDirect.extractionMethod, "first_party_backend_json");
+  assert.equal(viaDirect.title, "Direct Fallback");
+});
+
+test("extractChatGpt falls back to env.BROWSER when direct fetch returns 403", async () => {
+  const html = encodeTurboStreamHtml({
+    title: "Browser Extracted",
+    messages: [
+      {
+        author: { role: "user" },
+        content: { content_type: "text", parts: ["Browser Q"] },
+      },
+      {
+        author: { role: "assistant" },
+        content: { content_type: "text", parts: ["Browser A"] },
+      },
+    ],
+  });
+
+  let closed = false;
+  const fakeBrowser = {
+    async launch() {
+      return {
+        async newPage() {
+          return {
+            async setUserAgent() {},
+            async goto() {},
+            async content() {
+              return html;
+            },
+            url() {
+              return "https://chatgpt.com/share/6b02f5a6-8cc8-83ed-b0d4-83f4b7662d81";
+            },
+          };
+        },
+        async close() {
+          closed = true;
+        },
+      };
+    },
+  };
+
+  const result = await extractChatGpt(
+    "https://chatgpt.com/share/6b02f5a6-8cc8-83ed-b0d4-83f4b7662d81",
+    {
+      fetchImpl: async () => new Response("Forbidden", { status: 403 }),
+      BROWSER: fakeBrowser,
+    }
+  );
+
+  assert.equal(result.extractionMethod, "browser_embedded_turbo_stream");
+  assert.equal(result.title, "Browser Extracted");
+  assert.equal(result.messages.length, 2);
+  assert.equal(closed, true);
+});
+
