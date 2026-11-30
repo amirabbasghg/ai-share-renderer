@@ -10,6 +10,8 @@ const RHASH_MAP = {
   "zoomit.ir": "90574c27dd262d",
 };
 
+const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
+
 const DEFAULT_VIDEO_PROMPT =
   "این رو جمله به جمله انگلیسی و فارسی بگو";
 
@@ -24,14 +26,35 @@ Strict Formatting Rules:
 5. Separate each sentence pair with a horizontal rule (---).
 6. Output ONLY the bilingual sentences with no introductory or concluding text.`;
 
+const CUSTOM_PROMPT_SYSTEM_INSTRUCTION = `You are an expert multimodal AI assistant analyzing the attached video or audio carefully.
+Follow the user's request accurately and thoroughly based on both visual and spoken content.
+Format your response in clean, readable Markdown with clear headings, bullet points, code blocks, or LaTeX math when helpful.
+Match the language of the user's request (using clear, natural Persian when the prompt is in Persian).
+When helpful, begin with a concise top-level Markdown heading (# Title) summarizing the result.`;
+
 const AI_SHARE_URL_RE =
   /https?:\/\/(?:share\.gemini\.google\/[^\s<>()"']+|gemini\.google\.com\/share\/[^\s<>()"']+|g\.co\/gemini\/share\/[^\s<>()"']+|(?:chatgpt\.com|chat\.openai\.com)\/(?:share|s)\/[^\s<>()"']+)/i;
 
 const GENERIC_URL_RE = /https?:\/\/[^\s<>()"']+/i;
 const CHAT_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
+const MODEL_NAME_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/i;
+const GEMINI_API_ORIGIN = "https://generativelanguage.googleapis.com";
+const MAX_TG_BYTES = 20 * 1024 * 1024;
+
+const MEDIA_EXT_MIME_MAP = {
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  mkv: "video/x-matroska",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  wav: "audio/wav",
+};
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     if (request.method !== "POST") {
       return new Response("OK");
     }
@@ -40,12 +63,26 @@ export default {
       const update = await request.json();
 
       if (update.callback_query) {
-        await handleCallbackQuery(update.callback_query, env);
+        const task = handleCallbackQuery(update.callback_query, env).catch(
+          (error) => console.error("Callback error:", error)
+        );
+        if (ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(task);
+        } else {
+          await task;
+        }
         return new Response("OK");
       }
 
       if (update.message) {
-        await handleMessage(update.message, env);
+        const task = handleMessage(update.message, env).catch((error) =>
+          console.error("Message error:", error)
+        );
+        if (ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(task);
+        } else {
+          await task;
+        }
       }
 
       return new Response("OK");
@@ -77,20 +114,26 @@ async function handleMessage(message, env) {
   const text = message.text.trim();
 
   if (text === "/start" || text === "/help") {
+    const activeDefaultPrompt =
+      (typeof env?.DEFAULT_VIDEO_PROMPT === "string" &&
+        env.DEFAULT_VIDEO_PROMPT.trim()) ||
+      DEFAULT_VIDEO_PROMPT;
+
     await sendMessage(
       chatId,
       [
         "🤖 <b>AI Share Renderer Bot</b>",
         "",
-        "لینک عمومی مکالمات <b>Gemini</b> یا <b>ChatGPT</b> را بفرست تا خروجی <b>Instant View</b> یا <b>PDF</b> تحویل بگیری.",
-        "",
-        "🔗 لینک‌های پشتیبانی‌شده:",
+        "۱) <b>تبدیل لینک اشتراک‌گذاری Gemini و ChatGPT به Instant View و PDF:</b>",
         "• <code>https://chatgpt.com/share/...</code> / <code>/s/...</code>",
         "• <code>https://gemini.google.com/share/...</code>",
         "• <code>https://share.gemini.google/...</code>",
         "• <code>https://g.co/gemini/share/...</code>",
         "",
-        "🎬 همچنین می‌توانی ویدیو یا ویس بفرستی تا ترجمه جمله‌به‌جمله انگلیسی و فارسی برایت ساخته شود.",
+        "۲) <b>ارسال مستقیم ویدیو یا فایل صوتی به Gemini (تا ۲۰ مگابایت):</b>",
+        `• بدون کپشن: با پرامپت پیش‌فرض اجرا می‌شود:\n  <code>${escapeHtml(activeDefaultPrompt)}</code>`,
+        "• با کپشن دلخواه: دقیقاً همان متن کپشن به‌عنوان پرامپت به Gemini ارسال می‌شود.",
+        "• خروجی به‌صورت لینک <b>Instant View</b>، لینک <b>Source</b> و دکمه <b>PDF</b> تحویل داده می‌شود.",
       ].join("\n"),
       env
     );
@@ -213,7 +256,7 @@ async function handleAiShare(shareUrl, chatId, env) {
   } catch (error) {
     console.error("AI Share error:", error);
 
-    await editMessage(
+    await safeEditMessage(
       chatId,
       statusMsgId,
       `❌ خطا در پردازش لینک ${platformLabel}:\n\n${escapeHtml(error.message)}`,
@@ -249,63 +292,192 @@ async function extractAiChat(shareUrl, env) {
 }
 
 /*
- * Video / Audio -> Bilingual Transcript -> Instant View
+ * Video / Audio -> Gemini -> Instant View & PDF
  */
 
-function extractMediaInfo(message) {
+export function extractMediaInfo(message) {
   if (message.video) {
     return {
+      kind: "video",
       fileId: message.video.file_id,
       fileSize: message.video.file_size || 0,
       mimeType: message.video.mime_type || "video/mp4",
       fileName: message.video.file_name || "video.mp4",
+      duration: message.video.duration || 0,
     };
   }
   if (message.video_note) {
     return {
+      kind: "video_note",
       fileId: message.video_note.file_id,
       fileSize: message.video_note.file_size || 0,
       mimeType: "video/mp4",
       fileName: "video_note.mp4",
+      duration: message.video_note.duration || 0,
     };
   }
   if (message.voice) {
     return {
+      kind: "voice",
       fileId: message.voice.file_id,
       fileSize: message.voice.file_size || 0,
       mimeType: message.voice.mime_type || "audio/ogg",
       fileName: "voice.ogg",
+      duration: message.voice.duration || 0,
     };
   }
   if (message.audio) {
     return {
+      kind: "audio",
       fileId: message.audio.file_id,
       fileSize: message.audio.file_size || 0,
       mimeType: message.audio.mime_type || "audio/mpeg",
       fileName: message.audio.file_name || "audio.mp3",
+      duration: message.audio.duration || 0,
     };
   }
-  if (
-    message.document &&
-    (message.document.mime_type?.startsWith("video/") ||
-      message.document.mime_type?.startsWith("audio/"))
-  ) {
-    return {
-      fileId: message.document.file_id,
-      fileSize: message.document.file_size || 0,
-      mimeType: message.document.mime_type,
-      fileName: message.document.file_name || "media",
-    };
+  if (message.document) {
+    const docMime = message.document.mime_type || "";
+    const docName = message.document.file_name || "media";
+    const ext = docName.includes(".")
+      ? docName.split(".").pop().toLowerCase()
+      : "";
+    const inferredMime = MEDIA_EXT_MIME_MAP[ext] || "";
+
+    if (
+      docMime.startsWith("video/") ||
+      docMime.startsWith("audio/") ||
+      inferredMime
+    ) {
+      const effectiveMime =
+        docMime.startsWith("video/") || docMime.startsWith("audio/")
+          ? docMime
+          : inferredMime;
+      return {
+        kind: effectiveMime.startsWith("audio/") ? "audio" : "video",
+        fileId: message.document.file_id,
+        fileSize: message.document.file_size || 0,
+        mimeType: effectiveMime,
+        fileName: docName,
+        duration: 0,
+      };
+    }
   }
   return null;
 }
 
+export function resolveVideoPromptConfig(caption, env = {}) {
+  const trimmedCaption = typeof caption === "string" ? caption.trim() : "";
+
+  if (trimmedCaption) {
+    return {
+      isCustomPrompt: true,
+      prompt: trimmedCaption,
+      systemInstruction: CUSTOM_PROMPT_SYSTEM_INSTRUCTION,
+    };
+  }
+
+  const defaultPrompt =
+    (typeof env?.DEFAULT_VIDEO_PROMPT === "string" &&
+      env.DEFAULT_VIDEO_PROMPT.trim()) ||
+    DEFAULT_VIDEO_PROMPT;
+
+  const defaultInstruction =
+    (typeof env?.VIDEO_SYSTEM_INSTRUCTION === "string" &&
+      env.VIDEO_SYSTEM_INSTRUCTION.trim()) ||
+    TRANSLATION_SYSTEM_INSTRUCTION;
+
+  return {
+    isCustomPrompt: false,
+    prompt: defaultPrompt,
+    systemInstruction: defaultInstruction,
+  };
+}
+
+export function resolveGeminiModel(env = {}) {
+  const configured =
+    typeof env?.GEMINI_MODEL === "string" ? env.GEMINI_MODEL.trim() : "";
+  if (configured && MODEL_NAME_RE.test(configured)) {
+    return configured;
+  }
+  return DEFAULT_GEMINI_MODEL;
+}
+
+function cleanHeadingText(raw) {
+  return String(raw || "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[*_`~#]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function deriveVideoTitle({ markdown, caption, isCustomPrompt, media }) {
+  const headingMatch = String(markdown || "").match(/^#{1,3}\s+(.+)$/m);
+  if (headingMatch && headingMatch[1]) {
+    const cleaned = cleanHeadingText(headingMatch[1]);
+    if (cleaned.length >= 3) {
+      return cleaned.slice(0, 80);
+    }
+  }
+
+  if (isCustomPrompt && typeof caption === "string" && caption.trim()) {
+    const firstLine = caption.trim().split(/\r?\n/)[0].trim();
+    if (firstLine.length >= 3) {
+      return firstLine.length > 70 ? `${firstLine.slice(0, 67)}...` : firstLine;
+    }
+  }
+
+  if (!isCustomPrompt) {
+    return media?.kind === "voice" || media?.kind === "audio"
+      ? "ترجمه جمله‌به‌جمله فایل صوتی"
+      : "ترجمه جمله‌به‌جمله ویدیو";
+  }
+
+  const baseName = String(media?.fileName || "")
+    .replace(/\.[^.]+$/, "")
+    .replace(/[_-]+/g, " ")
+    .trim();
+  if (baseName && baseName.toLowerCase() !== "video" && baseName.toLowerCase() !== "media") {
+    return baseName.slice(0, 70);
+  }
+
+  return "تحلیل ویدیو با Gemini";
+}
+
+function formatDuration(seconds) {
+  const total = Math.floor(Number(seconds) || 0);
+  if (total <= 0) return "";
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function formatUserTurnText(prompt, media) {
+  const isAudio = media?.kind === "voice" || media?.kind === "audio";
+  const icon = isAudio ? "🎙️" : "🎬";
+  const durationLabel = formatDuration(media?.duration);
+  const metaParts = [];
+  if (media?.fileName) metaParts.push(media.fileName);
+  if (durationLabel) metaParts.push(durationLabel);
+
+  if (metaParts.length > 0) {
+    return `${icon} ${metaParts.join(" · ")}\n\n${prompt}`;
+  }
+  return prompt;
+}
+
+function sleep(ms, env) {
+  if (typeof env?._sleep === "function") {
+    return env._sleep(ms);
+  }
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function handleMediaMessage(media, caption, chatId, env) {
-  const MAX_TG_BYTES = 20 * 1024 * 1024;
   if (media.fileSize > MAX_TG_BYTES) {
     await sendMessage(
       chatId,
-      "❌ حجم فایل بیشتر از ۲۰ مگابایت است و طبق محدودیت تلگرام امکان دانلود مستقیم توسط بات وجود ندارد.",
+      "❌ حجم فایل بیشتر از ۲۰ مگابایت است و طبق محدودیت Telegram Bot API امکان دانلود مستقیم توسط بات وجود ندارد.",
       env
     );
     return;
@@ -313,7 +485,7 @@ async function handleMediaMessage(media, caption, chatId, env) {
 
   const statusMsg = await sendMessage(
     chatId,
-    "⏳ در حال دریافت فایل و پردازش جمله‌به‌جمله با Gemini...",
+    "⏳ در حال دریافت فایل از تلگرام...",
     env
   );
   const statusMsgId = statusMsg.result.message_id;
@@ -339,11 +511,21 @@ async function handleMediaMessage(media, caption, chatId, env) {
     const mediaResponse = await fetch(downloadUrl);
 
     if (!mediaResponse.ok) {
-      throw new Error(`خطا در دانلود فایل از تلگرام: ${mediaResponse.status}`);
+      throw new Error(`خطا در دانلود فایل از تلگرام: HTTP ${mediaResponse.status}`);
     }
     const fileBuffer = await mediaResponse.arrayBuffer();
+    if (fileBuffer.byteLength > MAX_TG_BYTES) {
+      throw new Error("حجم فایل دانلودشده بیشتر از سقف ۲۰ مگابایت است.");
+    }
 
-    // ۲. آپلود در Gemini File API
+    // ۲. آپلود مرحله‌ای (Resumable) در Gemini File API برای مصرف حافظه کمتر
+    await safeEditMessage(
+      chatId,
+      statusMsgId,
+      "☁️ در حال آپلود و آماده‌سازی فایل در Gemini...",
+      env
+    );
+
     const uploadedFile = await uploadToGeminiFileApi(
       fileBuffer,
       media.mimeType,
@@ -354,26 +536,57 @@ async function handleMediaMessage(media, caption, chatId, env) {
 
     const activeFile = await waitForGeminiFileActive(
       uploadedFile,
-      env.GEMINI_API_KEY
+      env.GEMINI_API_KEY,
+      env
     );
 
-    // ۳. تولید خروجی جمله‌به‌جمله
-    const userPrompt = (caption && caption.trim()) || DEFAULT_VIDEO_PROMPT;
-    const markdownResult = await generateBilingualTranscript(
-      activeFile.uri,
-      activeFile.mimeType,
-      userPrompt,
-      env.GEMINI_API_KEY
+    // ۳. تولید پاسخ با پرامپت پیش‌فرض یا کپشن سفارشی
+    await safeEditMessage(
+      chatId,
+      statusMsgId,
+      "🧠 در حال تحلیل و تولید پاسخ با Gemini...",
+      env
     );
+
+    const { isCustomPrompt, prompt, systemInstruction } =
+      resolveVideoPromptConfig(caption, env);
+    const model = resolveGeminiModel(env);
+
+    const markdownResult = await generateVideoAnalysis({
+      fileUri: activeFile.uri,
+      mimeType: activeFile.mimeType || media.mimeType,
+      prompt,
+      systemInstruction,
+      model,
+      apiKey: env.GEMINI_API_KEY,
+      env,
+    });
 
     // ۴. ارسال به روت /render در gemini-renderer
+    await safeEditMessage(
+      chatId,
+      statusMsgId,
+      "📄 در حال ساخت لینک Instant View و PDF...",
+      env
+    );
+
+    const title = deriveVideoTitle({
+      markdown: markdownResult,
+      caption,
+      isCustomPrompt,
+      media,
+    });
+
+    const userTurnText = formatUserTurnText(prompt, media);
+
     const rendered = await sendToRenderer(
       {
-        title: "ترجمه جمله‌به‌جمله ویدیو",
-        prompt: userPrompt,
+        platform: "gemini",
+        title,
+        prompt: userTurnText,
         markdown: markdownResult,
         turns: [
-          { role: "user", text: userPrompt },
+          { role: "user", text: userTurnText },
           { role: "model", text: markdownResult },
         ],
       },
@@ -389,7 +602,7 @@ async function handleMediaMessage(media, caption, chatId, env) {
       {
         chat_id: chatId,
         message_id: statusMsgId,
-        text: `⚡ <a href="${escapeAttr(ivUrl)}">Instant View</a> | 🔗 <a href="${escapeAttr(publicChatUrl)}">Source</a>`,
+        text: `🤖 <b>Gemini</b> — <b>${escapeHtml(title)}</b>\n\n⚡ <a href="${escapeAttr(ivUrl)}">Instant View</a> | 🔗 <a href="${escapeAttr(publicChatUrl)}">Source</a>`,
         parse_mode: "HTML",
         disable_web_page_preview: false,
         reply_markup: {
@@ -407,7 +620,7 @@ async function handleMediaMessage(media, caption, chatId, env) {
     );
   } catch (error) {
     console.error("Media processing error:", error);
-    await editMessage(
+    await safeEditMessage(
       chatId,
       statusMsgId,
       `❌ خطا در پردازش ویدیو:\n\n${escapeHtml(error.message)}`,
@@ -415,114 +628,192 @@ async function handleMediaMessage(media, caption, chatId, env) {
     );
   } finally {
     if (uploadedFileName && env.GEMINI_API_KEY) {
-      await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/${uploadedFileName}?key=${env.GEMINI_API_KEY}`,
-        { method: "DELETE" }
-      ).catch(() => {});
+      await fetch(`${GEMINI_API_ORIGIN}/v1beta/${uploadedFileName}`, {
+        method: "DELETE",
+        headers: {
+          "x-goog-api-key": env.GEMINI_API_KEY,
+        },
+      }).catch(() => {});
     }
   }
 }
 
 async function uploadToGeminiFileApi(fileBuffer, mimeType, displayName, apiKey) {
-  const boundary = `----GeminiBoundary${crypto.randomUUID().replace(/-/g, "")}`;
-  const encoder = new TextEncoder();
+  const startRes = await fetch(`${GEMINI_API_ORIGIN}/upload/v1beta/files`, {
+    method: "POST",
+    headers: {
+      "x-goog-api-key": apiKey,
+      "X-Goog-Upload-Protocol": "resumable",
+      "X-Goog-Upload-Command": "start",
+      "X-Goog-Upload-Header-Content-Length": String(fileBuffer.byteLength),
+      "X-Goog-Upload-Header-Content-Type": mimeType,
+      "Content-Type": "application/json; charset=UTF-8",
+    },
+    body: JSON.stringify({ file: { display_name: displayName } }),
+  });
 
-  const metadataPart = encoder.encode(
-    `--${boundary}\r\n` +
-      `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
-      `${JSON.stringify({ file: { display_name: displayName } })}\r\n` +
-      `--${boundary}\r\n` +
-      `Content-Type: ${mimeType}\r\n\r\n`
-  );
-  const closingPart = encoder.encode(`\r\n--${boundary}--`);
-  const fileBytes = new Uint8Array(fileBuffer);
-
-  const combined = new Uint8Array(
-    metadataPart.byteLength + fileBytes.byteLength + closingPart.byteLength
-  );
-  combined.set(metadataPart, 0);
-  combined.set(fileBytes, metadataPart.byteLength);
-  combined.set(closingPart, metadataPart.byteLength + fileBytes.byteLength);
-
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/upload/v1beta/files?uploadType=multipart&key=${apiKey}`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": `multipart/related; boundary=${boundary}`,
-      },
-      body: combined,
-    }
-  );
-
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Gemini File Upload failed (${res.status}): ${errText}`);
+  if (!startRes.ok) {
+    const errText = await startRes.text();
+    throw new Error(
+      `شروع آپلود در Gemini ناموفق بود (${startRes.status}): ${errText}`
+    );
   }
 
-  const json = await res.json();
-  return json.file;
+  const uploadUrl = startRes.headers.get("x-goog-upload-url");
+  if (!uploadUrl || !uploadUrl.startsWith(`${GEMINI_API_ORIGIN}/`)) {
+    throw new Error("آدرس آپلود معتبر از Gemini File API دریافت نشد.");
+  }
+
+  const uploadRes = await fetch(uploadUrl, {
+    method: "POST",
+    headers: {
+      "X-Goog-Upload-Offset": "0",
+      "X-Goog-Upload-Command": "upload, finalize",
+      "Content-Type": mimeType,
+    },
+    body: fileBuffer,
+  });
+
+  if (!uploadRes.ok) {
+    const errText = await uploadRes.text();
+    throw new Error(
+      `آپلود فایل در Gemini ناموفق بود (${uploadRes.status}): ${errText}`
+    );
+  }
+
+  const json = await uploadRes.json();
+  const file = json?.file || json;
+  if (!file?.name || !file?.uri) {
+    throw new Error("پاسخ نامعتبر از Gemini File API پس از آپلود دریافت شد.");
+  }
+
+  return file;
 }
 
-async function waitForGeminiFileActive(file, apiKey) {
+async function waitForGeminiFileActive(file, apiKey, env) {
   let current = file;
-  for (let i = 0; i < 15; i++) {
+  const maxAttempts = 18;
+
+  for (let i = 0; i < maxAttempts; i++) {
     if (current.state === "ACTIVE") {
       return current;
     }
     if (current.state === "FAILED") {
-      throw new Error("پردازش فایل ویدیویی توسط Gemini ناموفق بود.");
+      const reason = current.error?.message ? `: ${current.error.message}` : "";
+      throw new Error(`پردازش فایل ویدیویی توسط Gemini ناموفق بود${reason}`);
     }
-    await new Promise((r) => setTimeout(r, 2000));
+
+    const delayMs = Math.min(1500 + i * 500, 4000);
+    await sleep(delayMs, env);
+
     const checkRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/${current.name}?key=${apiKey}`
+      `${GEMINI_API_ORIGIN}/v1beta/${current.name}`,
+      {
+        headers: {
+          "x-goog-api-key": apiKey,
+        },
+      }
     );
+
     if (checkRes.ok) {
-      current = await checkRes.json();
+      const data = await checkRes.json();
+      current = data?.file || data;
     }
   }
+
   throw new Error("زمان پردازش ویدیو در سرور Gemini به پایان رسید.");
 }
 
-async function generateBilingualTranscript(fileUri, mimeType, prompt, apiKey) {
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: TRANSLATION_SYSTEM_INSTRUCTION }],
-        },
-        contents: [
-          {
-            role: "user",
-            parts: [
-              { fileData: { mimeType, fileUri } },
-              { text: prompt },
-            ],
-          },
+async function generateVideoAnalysis({
+  fileUri,
+  mimeType,
+  prompt,
+  systemInstruction,
+  model,
+  apiKey,
+  env,
+}) {
+  const endpoint = `${GEMINI_API_ORIGIN}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const requestBody = JSON.stringify({
+    systemInstruction: {
+      parts: [{ text: systemInstruction }],
+    },
+    contents: [
+      {
+        role: "user",
+        parts: [
+          { fileData: { mimeType, fileUri } },
+          { text: prompt },
         ],
-      }),
+      },
+    ],
+  });
+
+  let lastErrorText = "";
+  let lastStatus = 0;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+        "User-Agent": "aistudio-build",
+      },
+      body: requestBody,
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      const outputText = data.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text || "")
+        .join("")
+        .trim();
+
+      if (!outputText) {
+        const blockReason =
+          data.promptFeedback?.blockReason ||
+          data.candidates?.[0]?.finishReason;
+        throw new Error(
+          blockReason
+            ? `پاسخ متنی از مدل دریافت نشد (${blockReason}).`
+            : "پاسخ متنی از مدل دریافت نشد."
+        );
+      }
+
+      return outputText;
     }
+
+    lastStatus = res.status;
+    lastErrorText = await res.text();
+
+    const retryable = lastStatus === 429 || lastStatus === 500 || lastStatus === 503;
+    if (retryable && attempt < 2) {
+      await sleep(1500 * (attempt + 1), env);
+      continue;
+    }
+    break;
+  }
+
+  if (lastStatus === 403 || lastStatus === 401) {
+    throw new Error(
+      `کلید GEMINI_API_KEY نامعتبر است یا دسترسی لازم را ندارد (${lastStatus}).`
+    );
+  }
+  if (lastStatus === 404) {
+    throw new Error(
+      `مدل Gemini (${model}) در دسترس نیست. مقدار GEMINI_MODEL را بررسی کنید.`
+    );
+  }
+  if (lastStatus === 429) {
+    throw new Error(
+      "سهمیه درخواست Gemini API موقتاً پر شده است (429). چند لحظه بعد دوباره امتحان کنید."
+    );
+  }
+
+  throw new Error(
+    `Gemini GenerateContent failed (${lastStatus}): ${lastErrorText.slice(0, 300)}`
   );
-
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Gemini GenerateContent failed (${res.status}): ${errText}`);
-  }
-
-  const data = await res.json();
-  const outputText = data.candidates?.[0]?.content?.parts
-    ?.map((p) => p.text || "")
-    .join("")
-    .trim();
-
-  if (!outputText) {
-    throw new Error("پاسخ متنی از مدل دریافت نشد.");
-  }
-
-  return outputText;
 }
 
 async function sendToRenderer(payload, env) {
@@ -616,14 +907,14 @@ async function handleCallbackQuery(callbackQuery, env) {
 async function handleInstantViewCallback(data, chatId, messageId, env) {
   const rendererChatId = data.slice(3).trim();
   if (!CHAT_ID_RE.test(rendererChatId)) {
-    await editMessage(chatId, messageId, "❌ شناسه مکالمه نامعتبر است.", env);
+    await safeEditMessage(chatId, messageId, "❌ شناسه مکالمه نامعتبر است.", env);
     return;
   }
 
   const publicChatUrl = `${GEMINI_RENDERER}/chat/${rendererChatId}`;
   const ivUrl = buildInstantViewUrl(publicChatUrl, GEMINI_RHASH);
 
-  await editMessage(
+  await safeEditMessage(
     chatId,
     messageId,
     `⚡ <a href="${escapeAttr(ivUrl)}">Instant View</a> | 🔗 <a href="${escapeAttr(publicChatUrl)}">Source</a>`,
@@ -634,19 +925,19 @@ async function handleInstantViewCallback(data, chatId, messageId, env) {
 async function handlePdfCallback(data, chatId, messageId, env) {
   const rendererChatId = data.slice(4).trim();
   if (!CHAT_ID_RE.test(rendererChatId)) {
-    await editMessage(chatId, messageId, "❌ شناسه مکالمه نامعتبر است.", env);
+    await safeEditMessage(chatId, messageId, "❌ شناسه مکالمه نامعتبر است.", env);
     return;
   }
 
   const publicChatUrl = `${GEMINI_RENDERER}/chat/${rendererChatId}`;
 
-  await editMessage(chatId, messageId, "📄 در حال ساخت PDF...", env);
+  await safeEditMessage(chatId, messageId, "📄 در حال ساخت PDF...", env);
 
   try {
     const { pdf, fileName } = await fetchPdf(rendererChatId, env);
     await sendPdf(chatId, fileName, pdf, env);
 
-    await editMessage(
+    await safeEditMessage(
       chatId,
       messageId,
       `✅ فایل PDF آماده و ارسال شد.\n🔗 <a href="${escapeAttr(publicChatUrl)}">Source</a>`,
@@ -654,7 +945,7 @@ async function handlePdfCallback(data, chatId, messageId, env) {
     );
   } catch (error) {
     console.error("PDF error:", error);
-    await editMessage(
+    await safeEditMessage(
       chatId,
       messageId,
       `❌ خطا در ساخت PDF:\n\n${escapeHtml(error.message)}`,
@@ -778,18 +1069,24 @@ async function answerCallbackQuery(callbackId, env) {
   );
 }
 
-async function editMessage(chatId, messageId, text, env) {
-  await telegramRequest(
-    "editMessageText",
-    {
-      chat_id: chatId,
-      message_id: messageId,
-      text,
-      parse_mode: "HTML",
-      disable_web_page_preview: false,
-    },
-    env
-  );
+async function safeEditMessage(chatId, messageId, text, env) {
+  try {
+    await telegramRequest(
+      "editMessageText",
+      {
+        chat_id: chatId,
+        message_id: messageId,
+        text,
+        parse_mode: "HTML",
+        disable_web_page_preview: false,
+      },
+      env
+    );
+  } catch (error) {
+    if (!String(error?.message || "").includes("message is not modified")) {
+      console.error("editMessageText error:", error);
+    }
+  }
 }
 
 async function sendMessage(chatId, text, env) {

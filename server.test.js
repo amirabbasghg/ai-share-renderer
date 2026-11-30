@@ -446,3 +446,254 @@ test("Telegram bot worker handles ChatGPT share URL inside text and iv:/pdf: cal
     globalThis.fetch = originalFetch;
   }
 });
+
+test("Telegram bot video workflow uses waitUntil, resumable Gemini upload, caption-aware prompting, smart title, /render, and temp file cleanup", async () => {
+  const {
+    default: botWorker,
+    deriveVideoTitle,
+    extractMediaInfo,
+    resolveGeminiModel,
+    resolveVideoPromptConfig,
+  } = await import("./telegram-bot/src/index.js");
+
+  // Helper checks
+  assert.equal(resolveGeminiModel({}), "gemini-4-hydrogen");
+  assert.equal(resolveGeminiModel({ GEMINI_MODEL: "gemini-2.5-flash" }), "gemini-2.5-flash");
+  assert.equal(resolveGeminiModel({ GEMINI_MODEL: "../bad model" }), "gemini-4-hydrogen");
+
+  const defaultCfg = resolveVideoPromptConfig("", {
+    DEFAULT_VIDEO_PROMPT: "پرامپت پیش‌فرض سفارشی",
+  });
+  assert.equal(defaultCfg.isCustomPrompt, false);
+  assert.equal(defaultCfg.prompt, "پرامپت پیش‌فرض سفارشی");
+  assert.ok(defaultCfg.systemInstruction.includes("bilingual"));
+
+  const customCfg = resolveVideoPromptConfig("این ویدیو را در ۳ نکته خلاصه کن", {});
+  assert.equal(customCfg.isCustomPrompt, true);
+  assert.equal(customCfg.prompt, "این ویدیو را در ۳ نکته خلاصه کن");
+  assert.ok(!customCfg.systemInstruction.includes("bilingual"));
+
+  assert.equal(
+    deriveVideoTitle({
+      markdown: "# خلاصه آموزش شبکه\n\n- نکته اول",
+      caption: "خلاصه کن",
+      isCustomPrompt: true,
+      media: { kind: "video", fileName: "clip.mp4" },
+    }),
+    "خلاصه آموزش شبکه"
+  );
+
+  assert.equal(
+    extractMediaInfo({
+      document: {
+        file_id: "doc1",
+        file_size: 1000,
+        mime_type: "application/octet-stream",
+        file_name: "lecture.mp4",
+      },
+    })?.mimeType,
+    "video/mp4"
+  );
+
+  // Full end-to-end test wired to real local renderer /render endpoint
+  const renderApp = await startTestServer({ renderToken: "bot-render-secret" });
+  const telegramCalls = [];
+  const geminiCalls = [];
+  let pollCount = 0;
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (url, init = {}) => {
+    const urlStr = String(url);
+
+    // 1. Telegram Bot API
+    if (urlStr.startsWith("https://api.telegram.org/botTEST_BOT/")) {
+      const method = urlStr.split("/").pop();
+      const body =
+        init.body && typeof init.body === "string" ? JSON.parse(init.body) : null;
+      telegramCalls.push({ method, body });
+      if (method === "getFile") {
+        return Response.json({ ok: true, result: { file_path: "videos/demo.mp4" } });
+      }
+      return Response.json({ ok: true, result: { message_id: 555 } });
+    }
+
+    // 2. Telegram file download
+    if (urlStr === "https://api.telegram.org/file/botTEST_BOT/videos/demo.mp4") {
+      return new Response(new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]), {
+        status: 200,
+        headers: { "Content-Type": "video/mp4" },
+      });
+    }
+
+    // 3. Gemini Resumable Upload start
+    if (urlStr === "https://generativelanguage.googleapis.com/upload/v1beta/files") {
+      assert.equal(init.headers["x-goog-api-key"], "TEST_GEMINI_KEY");
+      assert.equal(init.headers["X-Goog-Upload-Protocol"], "resumable");
+      assert.ok(!urlStr.includes("key="));
+      geminiCalls.push("upload_start");
+      return new Response("", {
+        status: 200,
+        headers: {
+          "x-goog-upload-url":
+            "https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=abc123",
+        },
+      });
+    }
+
+    // 4. Gemini Resumable Upload finalize
+    if (
+      urlStr ===
+      "https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=abc123"
+    ) {
+      assert.equal(init.headers["X-Goog-Upload-Command"], "upload, finalize");
+      geminiCalls.push("upload_finalize");
+      return Response.json({
+        file: {
+          name: "files/video123",
+          uri: "https://generativelanguage.googleapis.com/v1beta/files/video123",
+          mimeType: "video/mp4",
+          state: "PROCESSING",
+        },
+      });
+    }
+
+    // 5. Gemini File poll + DELETE cleanup
+    if (urlStr === "https://generativelanguage.googleapis.com/v1beta/files/video123") {
+      assert.equal(init.headers["x-goog-api-key"], "TEST_GEMINI_KEY");
+      if (init.method === "DELETE") {
+        geminiCalls.push("delete_file");
+        return new Response("", { status: 200 });
+      }
+      pollCount += 1;
+      geminiCalls.push(`poll_${pollCount}`);
+      return Response.json({
+        name: "files/video123",
+        uri: "https://generativelanguage.googleapis.com/v1beta/files/video123",
+        mimeType: "video/mp4",
+        state: "ACTIVE",
+      });
+    }
+
+    // 6. Gemini generateContent
+    if (
+      urlStr ===
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent"
+    ) {
+      assert.equal(init.headers["x-goog-api-key"], "TEST_GEMINI_KEY");
+      assert.ok(!urlStr.includes("key="));
+      const payload = JSON.parse(init.body);
+      geminiCalls.push({
+        step: "generate",
+        prompt: payload.contents[0].parts[1].text,
+        system: payload.systemInstruction.parts[0].text,
+      });
+      return Response.json({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: "# خلاصه ویدیوی آموزشی\n\n- نکته کلیدی اول\n- نکته کلیدی دوم",
+                },
+              ],
+            },
+          },
+        ],
+      });
+    }
+
+    return originalFetch(url, init);
+  };
+
+  try {
+    const fakeEnv = {
+      BOT_TOKEN: "TEST_BOT",
+      GEMINI_API_KEY: "TEST_GEMINI_KEY",
+      RENDER_TOKEN: "bot-render-secret",
+      _sleep: async () => {},
+      GEMINI_RENDERER: {
+        fetch(url, init) {
+          const parsed = new URL(url);
+          return originalFetch(`${renderApp.baseUrl}${parsed.pathname}${parsed.search}`, init);
+        },
+      },
+    };
+
+    const waitUntilPromises = [];
+    const fakeCtx = {
+      waitUntil(p) {
+        waitUntilPromises.push(p);
+      },
+    };
+
+    const videoReq = new Request("https://bot.example.com/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: {
+          chat: { id: 777 },
+          caption: "این ویدیو را در دو نکته خلاصه کن",
+          video: {
+            file_id: "vid_file_1",
+            file_size: 1024,
+            mime_type: "video/mp4",
+            file_name: "lesson.mp4",
+            duration: 85,
+          },
+        },
+      }),
+    });
+
+    const webhookRes = await botWorker.fetch(videoReq, fakeEnv, fakeCtx);
+    assert.equal(webhookRes.status, 200);
+    assert.equal(waitUntilPromises.length, 1);
+    await Promise.all(waitUntilPromises);
+
+    assert.equal(geminiCalls[0], "upload_start");
+    assert.equal(geminiCalls[1], "upload_finalize");
+    assert.equal(geminiCalls[2], "poll_1");
+    assert.equal(geminiCalls[3].step, "generate");
+    assert.equal(geminiCalls[3].prompt, "این ویدیو را در دو نکته خلاصه کن");
+    assert.ok(!geminiCalls[3].system.includes("bilingual"));
+    assert.equal(geminiCalls[4], "delete_file");
+
+    const finalEdit = telegramCalls[telegramCalls.length - 1];
+    assert.equal(finalEdit.method, "editMessageText");
+    assert.ok(finalEdit.body.text.includes("خلاصه ویدیوی آموزشی"));
+    assert.ok(finalEdit.body.text.includes("https://t.me/iv?url="));
+    const pdfCallback = finalEdit.body.reply_markup.inline_keyboard[0][0].callback_data;
+    assert.ok(pdfCallback.startsWith("pdf:"));
+
+    const storedChatId = pdfCallback.slice(4);
+    const renderedHtmlRes = await originalFetch(`${renderApp.baseUrl}/chat/${storedChatId}`);
+    assert.equal(renderedHtmlRes.status, 200);
+    const renderedHtml = await renderedHtmlRes.text();
+    assert.ok(renderedHtml.includes("خلاصه ویدیوی آموزشی"));
+    assert.ok(renderedHtml.includes("lesson.mp4"));
+    assert.ok(renderedHtml.includes("نکته کلیدی اول"));
+
+    // Oversized (>20MB) guard check
+    telegramCalls.length = 0;
+    const bigReq = new Request("https://bot.example.com/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: {
+          chat: { id: 777 },
+          video: {
+            file_id: "big_vid",
+            file_size: 25 * 1024 * 1024,
+            mime_type: "video/mp4",
+          },
+        },
+      }),
+    });
+    await botWorker.fetch(bigReq, fakeEnv);
+    assert.equal(telegramCalls.length, 1);
+    assert.ok(telegramCalls[0].body.text.includes("۲۰ مگابایت"));
+  } finally {
+    globalThis.fetch = originalFetch;
+    await renderApp.close();
+  }
+});
+
