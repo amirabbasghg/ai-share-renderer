@@ -4,6 +4,10 @@ import {
   extractMessagesFromLegacyPayload,
   parseTurboStreamHtml,
 } from "./parse.js";
+import {
+  closeBrowserSafely,
+  launchCloudflareBrowser,
+} from "../utils/browser.js";
 
 const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
@@ -92,17 +96,8 @@ async function extractViaProxy(proxyUrl, { shareType, shareId, sourceUrl, canoni
   };
 }
 
-async function launchBrowser(browserBinding) {
-  if (typeof browserBinding?.launch === "function") {
-    return browserBinding.launch();
-  }
-  const mod = await import("@cloudflare/puppeteer");
-  const puppeteer = mod.default || mod;
-  return puppeteer.launch(browserBinding);
-}
-
-async function extractViaBrowser(canonicalUrl, { shareType, shareId, sourceUrl, defaultTitle }, browserBinding) {
-  const browser = await launchBrowser(browserBinding);
+async function extractViaBrowser(canonicalUrl, { shareType, shareId, sourceUrl, defaultTitle }, env) {
+  const browser = await launchCloudflareBrowser(env);
   try {
     const page = await browser.newPage();
     await page.setUserAgent(BROWSER_USER_AGENT);
@@ -127,7 +122,7 @@ async function extractViaBrowser(canonicalUrl, { shareType, shareId, sourceUrl, 
     }
     throw new Error("Browser page did not contain readable ChatGPT turbo-stream");
   } finally {
-    await browser.close();
+    await closeBrowserSafely(browser);
   }
 }
 
@@ -242,12 +237,12 @@ export async function extractChatGpt(sourceUrl, env = {}) {
   }
 
   // 4. Optional Cloudflare Browser Rendering fallback when env.BROWSER is bound
-  if (env?.BROWSER) {
+  if (env?.BROWSER || typeof env?.launchBrowser === "function") {
     try {
       return await extractViaBrowser(
         canonicalUrl,
         { shareType, shareId, sourceUrl, defaultTitle },
-        env.BROWSER
+        env
       );
     } catch (error) {
       browserError = error instanceof Error ? error.message : String(error);

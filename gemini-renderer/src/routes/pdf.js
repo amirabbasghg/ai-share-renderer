@@ -1,6 +1,8 @@
-// Stripped for Node.js runtime: Cloudflare Workers Browser Rendering binding is unavailable locally
-// import puppeteer from "@cloudflare/puppeteer";
 import katex from "katex";
+import {
+  closeBrowserSafely,
+  launchCloudflareBrowser,
+} from "../utils/browser.js";
 
 
 export function renderLatexForPdf(
@@ -228,11 +230,9 @@ async function waitForImages(
           document.images
         );
 
-
       await Promise.all(
         images.map(
           (image) => {
-
             if (
               image.complete &&
               image.naturalWidth > 0
@@ -240,36 +240,19 @@ async function waitForImages(
               return Promise.resolve();
             }
 
-
             return new Promise(
               (resolve) => {
+                const timer = setTimeout(done, 8000);
 
-                const done =
-                  () => {
-                    image.removeEventListener(
-                      "load",
-                      done
-                    );
+                function done() {
+                  clearTimeout(timer);
+                  image.removeEventListener("load", done);
+                  image.removeEventListener("error", done);
+                  resolve();
+                }
 
-                    image.removeEventListener(
-                      "error",
-                      done
-                    );
-
-                    resolve();
-                  };
-
-
-                image.addEventListener(
-                  "load",
-                  done
-                );
-
-
-                image.addEventListener(
-                  "error",
-                  done
-                );
+                image.addEventListener("load", done);
+                image.addEventListener("error", done);
               }
             );
           }
@@ -394,15 +377,6 @@ function buildContentDisposition(title, chatId) {
   return `inline; filename="${asciiName}.pdf"; filename*=UTF-8''${encodeURIComponent(`${cleanTitle}.pdf`)}`;
 }
 
-async function launchBrowser(browserBinding) {
-  if (typeof browserBinding?.launch === "function") {
-    return browserBinding.launch();
-  }
-  const mod = await import("@cloudflare/puppeteer");
-  const puppeteer = mod.default || mod;
-  return puppeteer.launch(browserBinding);
-}
-
 export async function handlePdf(
   url,
   env,
@@ -464,7 +438,7 @@ export async function handlePdf(
   }
 
 
-  if (!env?.BROWSER) {
+  if (!env?.BROWSER && typeof env?.launchBrowser !== "function") {
     const accept = String(request?.headers?.get("accept") || "");
     if (accept.includes("text/html")) {
       return new Response(injectPrintToolbar(pdfHtml, chatId), {
@@ -494,7 +468,7 @@ export async function handlePdf(
   try {
 
     browser =
-      await launchBrowser(env.BROWSER);
+      await launchCloudflareBrowser(env);
 
 
     const page =
@@ -603,9 +577,6 @@ export async function handlePdf(
     );
 
   } finally {
-
-    if (browser) {
-      await browser.close();
-    }
+    await closeBrowserSafely(browser);
   }
 }

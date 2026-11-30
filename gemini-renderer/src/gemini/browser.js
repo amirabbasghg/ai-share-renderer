@@ -1,5 +1,7 @@
-// Stripped for Node.js runtime: Cloudflare Workers Browser Rendering binding is unavailable locally
-// import puppeteer from "@cloudflare/puppeteer";
+import {
+  closeBrowserSafely,
+  launchCloudflareBrowser,
+} from "../utils/browser.js";
 
 const RPC_ID = "ujx1Bf";
 
@@ -62,14 +64,8 @@ export async function extractGeminiWithBrowser(
   env,
   decodeBatchExecute
 ) {
-  if (!env?.BROWSER?.launch) {
-    throw new Error(
-      "Cloudflare Browser Rendering binding is unavailable in the local Node.js runtime."
-    );
-  }
-
   const browser =
-    await env.BROWSER.launch();
+    await launchCloudflareBrowser(env);
 
   try {
     const page =
@@ -131,6 +127,6 @@ export async function extractGeminiWithBrowser(
     };
 
   } finally {
-    await browser.close();
+    await closeBrowserSafely(browser);
   }
 }

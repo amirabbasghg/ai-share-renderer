@@ -14,6 +14,11 @@ import {
   resolveChatGptProxyUrl,
 } from "../src/chatgpt/extract.js";
 import { renderConversationHtml } from "../src/rendering/conversation.js";
+import { handlePdf } from "../src/routes/pdf.js";
+import {
+  closeBrowserSafely,
+  launchCloudflareBrowser,
+} from "../src/utils/browser.js";
 
 function encodeTurboStreamHtml(data) {
   const pool = [];
@@ -294,7 +299,7 @@ test("extractChatGpt uses proxy first and falls back to direct route when proxy 
   assert.equal(viaDirect.title, "Direct Fallback");
 });
 
-test("extractChatGpt falls back to env.BROWSER when direct fetch returns 403", async () => {
+test("extractChatGpt falls back to browser launcher when direct fetch returns 403", async () => {
   const html = encodeTurboStreamHtml({
     title: "Browser Extracted",
     messages: [
@@ -310,18 +315,84 @@ test("extractChatGpt falls back to env.BROWSER when direct fetch returns 403", a
   });
 
   let closed = false;
-  const fakeBrowser = {
-    async launch() {
+  const launchBrowser = async () => ({
+    async newPage() {
+      return {
+        async setUserAgent() {},
+        async goto() {},
+        async content() {
+          return html;
+        },
+        url() {
+          return "https://chatgpt.com/share/6b02f5a6-8cc8-83ed-b0d4-83f4b7662d81";
+        },
+      };
+    },
+    async close() {
+      closed = true;
+    },
+  });
+
+  const result = await extractChatGpt(
+    "https://chatgpt.com/share/6b02f5a6-8cc8-83ed-b0d4-83f4b7662d81",
+    {
+      fetchImpl: async () => new Response("Forbidden", { status: 403 }),
+      launchBrowser,
+    }
+  );
+
+  assert.equal(result.extractionMethod, "browser_embedded_turbo_stream");
+  assert.equal(result.title, "Browser Extracted");
+  assert.equal(result.messages.length, 2);
+  assert.equal(closed, true);
+});
+
+test("launchCloudflareBrowser never calls env.BROWSER.launch() on Cloudflare RPC Proxy bindings", async () => {
+  let proxyLaunchCalled = false;
+  // Simulates Cloudflare Workers Fetcher/RpcStub Proxy where any property access returns a function
+  const cfRpcProxyBinding = new Proxy(
+    {},
+    {
+      get(_, prop) {
+        return () => {
+          if (prop === "launch") proxyLaunchCalled = true;
+          return {};
+        };
+      },
+    }
+  );
+
+  // Without @cloudflare/puppeteer installed in local Node.js, launchCloudflareBrowser
+  // must attempt to import @cloudflare/puppeteer and NEVER invoke cfRpcProxyBinding.launch()
+  await assert.rejects(() => launchCloudflareBrowser({ BROWSER: cfRpcProxyBinding }));
+  assert.equal(proxyLaunchCalled, false);
+
+  // closeBrowserSafely must never throw even if browser lacks a .close() method
+  await closeBrowserSafely({});
+  await closeBrowserSafely(null);
+});
+
+test("handlePdf generates PDF response and safely cleans up browser without throwing close errors", async () => {
+  const sampleHtml =
+    '<!doctype html><html><head><title>ساخت بات پیش‌نمایش</title></head><body><p>سلام</p></body></html>';
+  let closed = false;
+  const fakePdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]);
+
+  const env = {
+    GEMINI_CHATS: {
+      async get(id) {
+        return id === "abc123" ? sampleHtml : null;
+      },
+    },
+    BROWSER: {},
+    async launchBrowser() {
       return {
         async newPage() {
           return {
-            async setUserAgent() {},
-            async goto() {},
-            async content() {
-              return html;
-            },
-            url() {
-              return "https://chatgpt.com/share/6b02f5a6-8cc8-83ed-b0d4-83f4b7662d81";
+            async setContent() {},
+            async evaluate() {},
+            async pdf() {
+              return fakePdfBytes;
             },
           };
         },
@@ -332,17 +403,29 @@ test("extractChatGpt falls back to env.BROWSER when direct fetch returns 403", a
     },
   };
 
-  const result = await extractChatGpt(
-    "https://chatgpt.com/share/6b02f5a6-8cc8-83ed-b0d4-83f4b7662d81",
-    {
-      fetchImpl: async () => new Response("Forbidden", { status: 403 }),
-      BROWSER: fakeBrowser,
-    }
-  );
-
-  assert.equal(result.extractionMethod, "browser_embedded_turbo_stream");
-  assert.equal(result.title, "Browser Extracted");
-  assert.equal(result.messages.length, 2);
+  const url = new URL("https://example.workers.dev/pdf/abc123");
+  const res = await handlePdf(url, env, new Request(url));
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("content-type"), "application/pdf");
+  assert.ok((res.headers.get("content-disposition") || "").includes("filename*=UTF-8''"));
   assert.equal(closed, true);
+
+  // If browser launch returns a malformed object without .close(), handlePdf returns clean 500 instead of throwing
+  const brokenRes = await handlePdf(
+    url,
+    {
+      GEMINI_CHATS: env.GEMINI_CHATS,
+      BROWSER: {},
+      async launchBrowser() {
+        return { notABrowser: true };
+      },
+    },
+    new Request(url)
+  );
+  assert.equal(brokenRes.status, 500);
+  const errText = await brokenRes.text();
+  assert.ok(errText.includes("PDF generation failed:"));
+  assert.ok(!errText.includes("browser.close is not a function"));
 });
+
 
