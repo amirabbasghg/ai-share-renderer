@@ -447,7 +447,73 @@ test("Telegram bot worker handles ChatGPT share URL inside text and iv:/pdf: cal
   }
 });
 
-test("Telegram bot video workflow uses waitUntil, resumable Gemini upload, caption-aware prompting, smart title, /render, and temp file cleanup", async () => {
+test("POST /api/gemini-video validates method, bot token, file path traversal, mimeType, and API key", async () => {
+  const app = await startTestServer({ renderToken: "secret-tok" });
+  try {
+    const getRes = await fetch(`${app.baseUrl}/api/gemini-video`);
+    assert.equal(getRes.status, 405);
+
+    const badTokenRes = await fetch(`${app.baseUrl}/api/gemini-video`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-telegram-bot-token": "not-a-valid-token",
+        "x-goog-api-key": "key123",
+      },
+      body: JSON.stringify({
+        tgFilePath: "videos/demo.mp4",
+        mimeType: "video/mp4",
+        prompt: "summarize",
+      }),
+    });
+    assert.equal(badTokenRes.status, 400);
+
+    const traversalRes = await fetch(`${app.baseUrl}/api/gemini-video`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-telegram-bot-token": "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ_1234",
+        "x-goog-api-key": "key123",
+      },
+      body: JSON.stringify({
+        tgFilePath: "../../etc/passwd",
+        mimeType: "video/mp4",
+        prompt: "summarize",
+      }),
+    });
+    assert.equal(traversalRes.status, 400);
+
+    const badMimeRes = await fetch(`${app.baseUrl}/api/gemini-video`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-telegram-bot-token": "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ_1234",
+        "x-goog-api-key": "key123",
+      },
+      body: JSON.stringify({
+        tgFilePath: "videos/demo.mp4",
+        mimeType: "text/html",
+        prompt: "summarize",
+      }),
+    });
+    assert.equal(badMimeRes.status, 400);
+
+    // Renderer /gemini-video enforces Bearer RENDER_TOKEN
+    const unauthBridgeRes = await fetch(`${app.baseUrl}/gemini-video`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer wrong-token",
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(unauthBridgeRes.status, 401);
+  } finally {
+    await app.close();
+  }
+});
+
+test("Telegram bot video workflow uses waitUntil, US Vercel proxy, automatic free-tier model fallback, smart title, /render, and temp file cleanup", async () => {
   const {
     default: botWorker,
     deriveVideoTitle,
@@ -457,9 +523,9 @@ test("Telegram bot video workflow uses waitUntil, resumable Gemini upload, capti
   } = await import("./telegram-bot/src/index.js");
 
   // Helper checks
-  assert.equal(resolveGeminiModel({}), "gemini-4-hydrogen");
+  assert.equal(resolveGeminiModel({}), "gemini-3.1-flash-lite");
   assert.equal(resolveGeminiModel({ GEMINI_MODEL: "gemini-2.5-flash" }), "gemini-2.5-flash");
-  assert.equal(resolveGeminiModel({ GEMINI_MODEL: "../bad model" }), "gemini-4-hydrogen");
+  assert.equal(resolveGeminiModel({ GEMINI_MODEL: "../bad model" }), "gemini-3.1-flash-lite");
 
   const defaultCfg = resolveVideoPromptConfig("", {
     DEFAULT_VIDEO_PROMPT: "پرامپت پیش‌فرض سفارشی",
@@ -495,18 +561,18 @@ test("Telegram bot video workflow uses waitUntil, resumable Gemini upload, capti
     "video/mp4"
   );
 
-  // Full end-to-end test wired to real local renderer /render endpoint
+  // Full end-to-end test wired through real local renderer (/gemini-video -> /api/gemini-video) and /render
+  const VALID_BOT_TOKEN = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ_1234";
   const renderApp = await startTestServer({ renderToken: "bot-render-secret" });
   const telegramCalls = [];
   const geminiCalls = [];
-  let pollCount = 0;
   const originalFetch = globalThis.fetch;
 
   globalThis.fetch = async (url, init = {}) => {
     const urlStr = String(url);
 
     // 1. Telegram Bot API
-    if (urlStr.startsWith("https://api.telegram.org/botTEST_BOT/")) {
+    if (urlStr.startsWith(`https://api.telegram.org/bot${VALID_BOT_TOKEN}/`)) {
       const method = urlStr.split("/").pop();
       const body =
         init.body && typeof init.body === "string" ? JSON.parse(init.body) : null;
@@ -517,8 +583,9 @@ test("Telegram bot video workflow uses waitUntil, resumable Gemini upload, capti
       return Response.json({ ok: true, result: { message_id: 555 } });
     }
 
-    // 2. Telegram file download
-    if (urlStr === "https://api.telegram.org/file/botTEST_BOT/videos/demo.mp4") {
+    // 2. Telegram file download (called by /api/gemini-video on Vercel proxy)
+    if (urlStr === `https://api.telegram.org/file/bot${VALID_BOT_TOKEN}/videos/demo.mp4`) {
+      geminiCalls.push("tg_download");
       return new Response(new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]), {
         status: 200,
         headers: { "Content-Type": "video/mp4" },
@@ -552,20 +619,18 @@ test("Telegram bot video workflow uses waitUntil, resumable Gemini upload, capti
           name: "files/video123",
           uri: "https://generativelanguage.googleapis.com/v1beta/files/video123",
           mimeType: "video/mp4",
-          state: "PROCESSING",
+          state: "ACTIVE",
         },
       });
     }
 
-    // 5. Gemini File poll + DELETE cleanup
+    // 5. Gemini File DELETE cleanup
     if (urlStr === "https://generativelanguage.googleapis.com/v1beta/files/video123") {
       assert.equal(init.headers["x-goog-api-key"], "TEST_GEMINI_KEY");
       if (init.method === "DELETE") {
         geminiCalls.push("delete_file");
         return new Response("", { status: 200 });
       }
-      pollCount += 1;
-      geminiCalls.push(`poll_${pollCount}`);
       return Response.json({
         name: "files/video123",
         uri: "https://generativelanguage.googleapis.com/v1beta/files/video123",
@@ -574,7 +639,15 @@ test("Telegram bot video workflow uses waitUntil, resumable Gemini upload, capti
       });
     }
 
-    // 6. Gemini generateContent
+    // 6. Gemini generateContent: simulate 404 on first model -> automatic fallback to next free-tier model
+    if (
+      urlStr ===
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent"
+    ) {
+      geminiCalls.push("model_3.1_404");
+      return new Response("Model not found", { status: 404 });
+    }
+
     if (
       urlStr ===
       "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent"
@@ -583,7 +656,7 @@ test("Telegram bot video workflow uses waitUntil, resumable Gemini upload, capti
       assert.ok(!urlStr.includes("key="));
       const payload = JSON.parse(init.body);
       geminiCalls.push({
-        step: "generate",
+        step: "generate_fallback_ok",
         prompt: payload.contents[0].parts[1].text,
         system: payload.systemInstruction.parts[0].text,
       });
@@ -607,7 +680,7 @@ test("Telegram bot video workflow uses waitUntil, resumable Gemini upload, capti
 
   try {
     const fakeEnv = {
-      BOT_TOKEN: "TEST_BOT",
+      BOT_TOKEN: VALID_BOT_TOKEN,
       GEMINI_API_KEY: "TEST_GEMINI_KEY",
       RENDER_TOKEN: "bot-render-secret",
       _sleep: async () => {},
@@ -649,13 +722,14 @@ test("Telegram bot video workflow uses waitUntil, resumable Gemini upload, capti
     assert.equal(waitUntilPromises.length, 1);
     await Promise.all(waitUntilPromises);
 
-    assert.equal(geminiCalls[0], "upload_start");
-    assert.equal(geminiCalls[1], "upload_finalize");
-    assert.equal(geminiCalls[2], "poll_1");
-    assert.equal(geminiCalls[3].step, "generate");
-    assert.equal(geminiCalls[3].prompt, "این ویدیو را در دو نکته خلاصه کن");
-    assert.ok(!geminiCalls[3].system.includes("bilingual"));
-    assert.equal(geminiCalls[4], "delete_file");
+    assert.equal(geminiCalls[0], "tg_download");
+    assert.equal(geminiCalls[1], "upload_start");
+    assert.equal(geminiCalls[2], "upload_finalize");
+    assert.equal(geminiCalls[3], "model_3.1_404");
+    assert.equal(geminiCalls[4].step, "generate_fallback_ok");
+    assert.equal(geminiCalls[4].prompt, "این ویدیو را در دو نکته خلاصه کن");
+    assert.ok(!geminiCalls[4].system.includes("bilingual"));
+    assert.equal(geminiCalls[5], "delete_file");
 
     const finalEdit = telegramCalls[telegramCalls.length - 1];
     assert.equal(finalEdit.method, "editMessageText");
@@ -696,4 +770,5 @@ test("Telegram bot video workflow uses waitUntil, resumable Gemini upload, capti
     await renderApp.close();
   }
 });
+
 

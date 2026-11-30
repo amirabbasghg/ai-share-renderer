@@ -5,6 +5,7 @@ import { renderConversationHtml } from "./gemini-renderer/src/rendering/conversa
 import { escapeHtml } from "./gemini-renderer/src/utils/escape.js";
 import geminiRpcHandler from "./gemini-rpc-proxy/api/gemini-rpc.js";
 import chatgptShareHandler from "./gemini-rpc-proxy/api/chatgpt-share.js";
+import geminiVideoHandler from "./gemini-rpc-proxy/api/gemini-video.js";
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = "0.0.0.0";
@@ -434,6 +435,11 @@ export function createAppServer({ rpcProxyUrl, kv, fetchImpl, renderToken } = {}
 
       if (requestUrl.pathname === "/api/chatgpt-share") {
         await handleVercelStyleRoute(chatgptShareHandler, req, res);
+        return;
+      }
+
+      if (requestUrl.pathname === "/api/gemini-video") {
+        await handleVercelStyleRoute(geminiVideoHandler, req, res);
         return;
       }
 

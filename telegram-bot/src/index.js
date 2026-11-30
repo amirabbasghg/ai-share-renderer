@@ -10,7 +10,14 @@ const RHASH_MAP = {
   "zoomit.ir": "90574c27dd262d",
 };
 
-const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
+const DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite";
+
+const FREE_TIER_MODEL_FALLBACKS = [
+  "gemini-3.1-flash-lite",
+  "gemini-4-hydrogen",
+  "gemini-2.5-flash-lite",
+  "gemini-2.5-flash",
+];
 
 const DEFAULT_VIDEO_PROMPT =
   "این رو جمله به جمله انگلیسی و فارسی بگو";
@@ -500,67 +507,85 @@ async function handleMediaMessage(media, caption, chatId, env) {
       throw new Error("RENDER_TOKEN در تنظیمات ورکر بات تعریف نشده است.");
     }
 
-    // ۱. دریافت فایل از تلگرام
+    // ۱. دریافت مسیر فایل از تلگرام
     const fileRes = await telegramRequest(
       "getFile",
       { file_id: media.fileId },
       env
     );
     const tgFilePath = fileRes.result.file_path;
-    const downloadUrl = `https://api.telegram.org/file/bot${env.BOT_TOKEN}/${tgFilePath}`;
-    const mediaResponse = await fetch(downloadUrl);
-
-    if (!mediaResponse.ok) {
-      throw new Error(`خطا در دانلود فایل از تلگرام: HTTP ${mediaResponse.status}`);
-    }
-    const fileBuffer = await mediaResponse.arrayBuffer();
-    if (fileBuffer.byteLength > MAX_TG_BYTES) {
-      throw new Error("حجم فایل دانلودشده بیشتر از سقف ۲۰ مگابایت است.");
-    }
-
-    // ۲. آپلود مرحله‌ای (Resumable) در Gemini File API برای مصرف حافظه کمتر
-    await safeEditMessage(
-      chatId,
-      statusMsgId,
-      "☁️ در حال آپلود و آماده‌سازی فایل در Gemini...",
-      env
-    );
-
-    const uploadedFile = await uploadToGeminiFileApi(
-      fileBuffer,
-      media.mimeType,
-      media.fileName,
-      env.GEMINI_API_KEY
-    );
-    uploadedFileName = uploadedFile.name;
-
-    const activeFile = await waitForGeminiFileActive(
-      uploadedFile,
-      env.GEMINI_API_KEY,
-      env
-    );
-
-    // ۳. تولید پاسخ با پرامپت پیش‌فرض یا کپشن سفارشی
-    await safeEditMessage(
-      chatId,
-      statusMsgId,
-      "🧠 در حال تحلیل و تولید پاسخ با Gemini...",
-      env
-    );
 
     const { isCustomPrompt, prompt, systemInstruction } =
       resolveVideoPromptConfig(caption, env);
     const model = resolveGeminiModel(env);
 
-    const markdownResult = await generateVideoAnalysis({
-      fileUri: activeFile.uri,
-      mimeType: activeFile.mimeType || media.mimeType,
+    // ۲. تلاش اول: پردازش از طریق پروکسی آمریکا (Vercel iad1) برای دور زدن محدودیت منطقه اروپا روی Free Tier
+    await safeEditMessage(
+      chatId,
+      statusMsgId,
+      "☁️ در حال ارسال ویدیو به Gemini و تحلیل آن...",
+      env
+    );
+
+    let markdownResult = null;
+    const proxyAttempt = await tryAnalyzeVideoViaProxy({
+      tgFilePath,
+      mimeType: media.mimeType,
+      fileName: media.fileName,
       prompt,
       systemInstruction,
       model,
-      apiKey: env.GEMINI_API_KEY,
       env,
     });
+
+    if (proxyAttempt.handled) {
+      markdownResult = proxyAttempt.text;
+    } else {
+      // ۳. مسیر پشتیبان مستقیم (اگر پروکسی هنوز روی Vercel/Renderer دیپلوی نشده باشد)
+      const downloadUrl = `https://api.telegram.org/file/bot${env.BOT_TOKEN}/${tgFilePath}`;
+      const mediaResponse = await fetch(downloadUrl);
+
+      if (!mediaResponse.ok) {
+        throw new Error(
+          `خطا در دانلود فایل از تلگرام: HTTP ${mediaResponse.status}`
+        );
+      }
+      const fileBuffer = await mediaResponse.arrayBuffer();
+      if (fileBuffer.byteLength > MAX_TG_BYTES) {
+        throw new Error("حجم فایل دانلودشده بیشتر از سقف ۲۰ مگابایت است.");
+      }
+
+      const uploadedFile = await uploadToGeminiFileApi(
+        fileBuffer,
+        media.mimeType,
+        media.fileName,
+        env.GEMINI_API_KEY
+      );
+      uploadedFileName = uploadedFile.name;
+
+      const activeFile = await waitForGeminiFileActive(
+        uploadedFile,
+        env.GEMINI_API_KEY,
+        env
+      );
+
+      await safeEditMessage(
+        chatId,
+        statusMsgId,
+        "🧠 در حال تحلیل و تولید پاسخ با Gemini...",
+        env
+      );
+
+      markdownResult = await generateVideoAnalysis({
+        fileUri: activeFile.uri,
+        mimeType: activeFile.mimeType || media.mimeType,
+        prompt,
+        systemInstruction,
+        model,
+        apiKey: env.GEMINI_API_KEY,
+        env,
+      });
+    }
 
     // ۴. ارسال به روت /render در gemini-renderer
     await safeEditMessage(
@@ -654,9 +679,7 @@ async function uploadToGeminiFileApi(fileBuffer, mimeType, displayName, apiKey) 
 
   if (!startRes.ok) {
     const errText = await startRes.text();
-    throw new Error(
-      `شروع آپلود در Gemini ناموفق بود (${startRes.status}): ${errText}`
-    );
+    throw new Error(formatGeminiError(startRes.status, errText, false));
   }
 
   const uploadUrl = startRes.headers.get("x-goog-upload-url");
@@ -724,6 +747,125 @@ async function waitForGeminiFileActive(file, apiKey, env) {
   throw new Error("زمان پردازش ویدیو در سرور Gemini به پایان رسید.");
 }
 
+function formatGeminiError(status, errorText, viaUsProxy = false) {
+  const lower = String(errorText || "").toLowerCase();
+
+  if (status === 403 && lower.includes("free tier is not available")) {
+    if (viaUsProxy) {
+      return (
+        "گوگل نسخه رایگان را روی پروژه فعلی این API Key بسته است (403).\n" +
+        "در سایت aistudio.google.com/apikey یک کلید جدید داخل یک «پروژه جدید» (Create API key in new project) بسازید و جایگزین GEMINI_API_KEY کنید."
+      );
+    }
+    return (
+      "درخواست مستقیم از سرور اروپایی Cloudflare توسط Free Tier گوگل رد شد (403).\n" +
+      "پروژه‌های gemini-rpc-proxy (روی Vercel) و gemini-renderer را دوباره دیپلوی کنید تا درخواست از سرور آمریکا ارسال شود."
+    );
+  }
+
+  if (status === 403 || status === 401) {
+    return `کلید GEMINI_API_KEY نامعتبر است یا دسترسی لازم را ندارد (${status}).`;
+  }
+  if (status === 404) {
+    return "مدل Gemini در دسترس نیست. مقدار GEMINI_MODEL را بررسی کنید.";
+  }
+  if (status === 429) {
+    return "سهمیه رایگان Gemini API موقتاً پر شده است (429). چند دقیقه بعد دوباره امتحان کنید.";
+  }
+
+  return `خطای Gemini API (${status}): ${String(errorText || "").slice(0, 300)}`;
+}
+
+async function tryAnalyzeVideoViaProxy({
+  tgFilePath,
+  mimeType,
+  fileName,
+  prompt,
+  systemInstruction,
+  model,
+  env,
+}) {
+  const explicitProxy =
+    typeof env?.GEMINI_VIDEO_PROXY === "string"
+      ? env.GEMINI_VIDEO_PROXY.trim()
+      : "";
+
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    Authorization: `Bearer ${env.RENDER_TOKEN}`,
+    "x-goog-api-key": env.GEMINI_API_KEY,
+    "x-telegram-bot-token": env.BOT_TOKEN,
+  };
+
+  const payload = JSON.stringify({
+    tgFilePath,
+    mimeType,
+    fileName,
+    prompt,
+    systemInstruction,
+    model,
+  });
+
+  let response;
+  try {
+    if (explicitProxy) {
+      response = await fetch(explicitProxy, {
+        method: "POST",
+        headers,
+        body: payload,
+      });
+    } else {
+      response = await rendererFetch(
+        `${GEMINI_RENDERER}/gemini-video`,
+        {
+          method: "POST",
+          headers,
+          body: payload,
+        },
+        env
+      );
+    }
+  } catch {
+    return { handled: false };
+  }
+
+  // Proxy route not yet deployed or not configured -> fall back to direct mode
+  if (response.status === 404 || response.status === 503) {
+    return { handled: false };
+  }
+
+  const rawText = await response.text();
+  let parsed = null;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    // non-json response
+  }
+
+  if (!response.ok || !parsed?.success || !parsed?.text) {
+    const errMsg = parsed?.error || rawText;
+    throw new Error(formatGeminiError(response.status, errMsg, true));
+  }
+
+  return {
+    handled: true,
+    text: parsed.text,
+    model: parsed.model || model,
+  };
+}
+
+function buildModelCandidates(preferredModel) {
+  const candidates = [];
+  if (typeof preferredModel === "string" && MODEL_NAME_RE.test(preferredModel)) {
+    candidates.push(preferredModel);
+  }
+  for (const m of FREE_TIER_MODEL_FALLBACKS) {
+    if (!candidates.includes(m)) candidates.push(m);
+  }
+  return candidates;
+}
+
 async function generateVideoAnalysis({
   fileUri,
   mimeType,
@@ -733,7 +875,7 @@ async function generateVideoAnalysis({
   apiKey,
   env,
 }) {
-  const endpoint = `${GEMINI_API_ORIGIN}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const candidates = buildModelCandidates(model);
   const requestBody = JSON.stringify({
     systemInstruction: {
       parts: [{ text: systemInstruction }],
@@ -752,7 +894,9 @@ async function generateVideoAnalysis({
   let lastErrorText = "";
   let lastStatus = 0;
 
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (const candidateModel of candidates) {
+    const endpoint = `${GEMINI_API_ORIGIN}/v1beta/models/${encodeURIComponent(candidateModel)}:generateContent`;
+
     const res = await fetch(endpoint, {
       method: "POST",
       headers: {
@@ -787,33 +931,14 @@ async function generateVideoAnalysis({
     lastStatus = res.status;
     lastErrorText = await res.text();
 
-    const retryable = lastStatus === 429 || lastStatus === 500 || lastStatus === 503;
-    if (retryable && attempt < 2) {
-      await sleep(1500 * (attempt + 1), env);
+    if (lastStatus === 404 || lastStatus === 429 || lastStatus === 503) {
+      await sleep(800, env);
       continue;
     }
     break;
   }
 
-  if (lastStatus === 403 || lastStatus === 401) {
-    throw new Error(
-      `کلید GEMINI_API_KEY نامعتبر است یا دسترسی لازم را ندارد (${lastStatus}).`
-    );
-  }
-  if (lastStatus === 404) {
-    throw new Error(
-      `مدل Gemini (${model}) در دسترس نیست. مقدار GEMINI_MODEL را بررسی کنید.`
-    );
-  }
-  if (lastStatus === 429) {
-    throw new Error(
-      "سهمیه درخواست Gemini API موقتاً پر شده است (429). چند لحظه بعد دوباره امتحان کنید."
-    );
-  }
-
-  throw new Error(
-    `Gemini GenerateContent failed (${lastStatus}): ${lastErrorText.slice(0, 300)}`
-  );
+  throw new Error(formatGeminiError(lastStatus, lastErrorText, false));
 }
 
 async function sendToRenderer(payload, env) {

@@ -3,10 +3,22 @@ import { handleChat } from "./routes/chat.js";
 import { handleGemini } from "./routes/gemini.js";
 import { handlePdf } from "./routes/pdf.js";
 import { handleRender } from "./routes/render.js";
+import { handleGeminiVideo } from "./routes/geminiVideo.js";
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+
+    /*
+     * =========================================
+     * POST /gemini-video
+     * Forward Telegram video analysis through US Vercel proxy (Bearer RENDER_TOKEN)
+     * =========================================
+     */
+
+    if (url.pathname === "/gemini-video") {
+      return handleGeminiVideo(request, env);
+    }
 
     /*
      * =========================================
