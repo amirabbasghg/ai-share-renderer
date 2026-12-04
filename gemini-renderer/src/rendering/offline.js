@@ -1,8 +1,19 @@
 import { renderMathForOffline } from "./math.js";
 import { escapeAttribute, escapeHtml } from "../utils/escape.js";
 
+const TAG_REGEX_CACHE = new Map();
+
+function getTagRegex(tagName) {
+  let re = TAG_REGEX_CACHE.get(tagName);
+  if (!re) {
+    re = new RegExp(`<(\\/)?${tagName}\\b[^>]*>`, "gi");
+    TAG_REGEX_CACHE.set(tagName, re);
+  }
+  return re;
+}
+
 function findClosingTagIndex(html, tagName, searchStart) {
-  const tokenRe = new RegExp(`<(\\/)?${tagName}\\b[^>]*>`, "gi");
+  const tokenRe = getTagRegex(tagName);
   tokenRe.lastIndex = searchStart;
   let depth = 1;
   let match;
@@ -90,14 +101,27 @@ function extractMainContent(html) {
     .trim();
 }
 
-export function renderMathBlocksForOffline(contentHtml) {
+const DEFAULT_OFFLINE_KATEX_BUDGET_MS = 5;
+
+export function renderMathBlocksForOffline(contentHtml, options = {}) {
   const html = String(contentHtml || "");
   const openTagRe =
     /<(span|div)\b([^>]*\bclass="[^"]*\bmath-(inline|display)\b[^"]*"[^>]*\bdata-latex="([^"]*)"[^>]*)>/gi;
 
+  const budgetMs =
+    typeof options.maxKatexMs === "number"
+      ? options.maxKatexMs
+      : DEFAULT_OFFLINE_KATEX_BUDGET_MS;
+  const startTime =
+    typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+  const renderCache = new Map();
+
   let output = "";
   let cursor = 0;
   let match;
+  let budgetExceeded = false;
 
   while ((match = openTagRe.exec(html)) !== null) {
     const [, rawTag, , mathKind, encodedLatex] = match;
@@ -121,7 +145,31 @@ export function renderMathBlocksForOffline(contentHtml) {
     }
 
     const isDisplay = mathKind.toLowerCase() === "display" || tag === "div";
-    const { html: renderedMath } = renderMathForOffline(latex, isDisplay);
+    const cacheKey = `${isDisplay ? "D" : "I"}:${latex}`;
+    let renderedMath = renderCache.get(cacheKey);
+
+    if (renderedMath === undefined) {
+      if (!budgetExceeded && budgetMs > 0) {
+        const now =
+          typeof performance !== "undefined" && typeof performance.now === "function"
+            ? performance.now()
+            : Date.now();
+        if (now - startTime >= budgetMs) {
+          budgetExceeded = true;
+        }
+      }
+
+      if (budgetExceeded) {
+        // Keep clean lightweight fallback already present inside the wrapper
+        // and preserve the rest of the document without extra regex scanning.
+        output += full;
+        break;
+      }
+
+      renderedMath = renderMathForOffline(latex, isDisplay).html;
+      renderCache.set(cacheKey, renderedMath);
+    }
+
     const safeEncoded = escapeAttribute(encodeURIComponent(latex));
 
     if (isDisplay) {
@@ -145,9 +193,9 @@ function ensureOfflineCodeAndTableMarkup(contentHtml) {
 
   // Ensure legacy stored <pre><code> blocks without .code-block get a copy button & LTR
   out = out.replace(
-    /(?<!<div class="code-block-header">[\s\S]{0,300})<pre(\s[^>]*)?>\s*<code(\s[^>]*)?>([\s\S]*?)<\/code>\s*<\/pre>/gi,
+    /<pre(\s[^>]*)?>\s*<code(\s[^>]*)?>([\s\S]*?)<\/code>\s*<\/pre>/gi,
     (full, preAttrs = "", codeAttrs = "", codeContent = "", offset, whole) => {
-      const before = whole.slice(Math.max(0, offset - 120), offset);
+      const before = whole.slice(Math.max(0, offset - 160), offset);
       if (before.includes("code-block-header")) {
         return full;
       }

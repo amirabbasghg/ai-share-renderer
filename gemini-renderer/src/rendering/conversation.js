@@ -35,6 +35,7 @@ export function renderConversationHtml(result) {
     .join("\n");
 
   const katexCssUrl = `https://cdn.jsdelivr.net/npm/katex@${KATEX_VERSION}/dist/katex.min.css`;
+  const katexJsUrl = `https://cdn.jsdelivr.net/npm/katex@${KATEX_VERSION}/dist/katex.min.js`;
 
   return `<!DOCTYPE html>
 <html lang="fa" dir="rtl">
@@ -57,6 +58,7 @@ export function renderConversationHtml(result) {
     rel="stylesheet"
   >
   <link rel="stylesheet" href="${escapeAttribute(katexCssUrl)}" crossorigin="anonymous">
+  <script defer src="${escapeAttribute(katexJsUrl)}" crossorigin="anonymous"></script>
 
   <style>
     :root {
@@ -699,6 +701,43 @@ export function renderConversationHtml(result) {
       }
     } catch (e) {}
   }
+
+  function hydrateKatexMath() {
+    if (!window.katex || typeof window.katex.render !== "function") return;
+    var nodes = document.querySelectorAll("[data-latex]");
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.getAttribute("data-katex-hydrated") === "1") continue;
+      var encoded = el.getAttribute("data-latex");
+      if (!encoded) continue;
+      var latex = encoded;
+      try { latex = decodeURIComponent(encoded); } catch (e) {}
+      var isDisplay = el.classList.contains("math-display");
+      try {
+        window.katex.render(latex, el, {
+          displayMode: isDisplay,
+          throwOnError: true,
+          strict: false,
+          trust: false,
+          output: "htmlAndMathml"
+        });
+        var katexEls = el.querySelectorAll(".katex, .katex-display");
+        for (var j = 0; j < katexEls.length; j++) {
+          katexEls[j].setAttribute("dir", "ltr");
+        }
+        el.setAttribute("data-katex-hydrated", "1");
+      } catch (e) {
+        // Keep clean lightweight fallback on malformed LaTeX
+      }
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", hydrateKatexMath);
+  } else {
+    hydrateKatexMath();
+  }
+  window.addEventListener("load", hydrateKatexMath);
 
   var toastEl = document.getElementById("copy-toast");
   var toastTimer = null;

@@ -276,6 +276,31 @@ async function handleAiShare(shareUrl, chatId, chatType, env) {
   }
 }
 
+export function summarizeWorkerError(responseText) {
+  const raw = String(responseText || "").trim();
+  if (!raw) return "پاسخ خالی از سرور";
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed?.error) return String(parsed.error);
+  } catch {
+    // not JSON
+  }
+
+  if (/<(!doctype|html)\b/i.test(raw)) {
+    if (/\b1102\b|CPU time limit/i.test(raw)) {
+      return "محدودیت CPU سرور Cloudflare Worker (Error 1102)";
+    }
+    const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    if (titleMatch && titleMatch[1]) {
+      return titleMatch[1].replace(/\s+/g, " ").trim().slice(0, 180);
+    }
+    return "خطای داخلی سرور (HTML Error Page)";
+  }
+
+  return raw.slice(0, 300);
+}
+
 async function extractAiChat(shareUrl, env) {
   const workerUrl = `${GEMINI_RENDERER}/?url=${encodeURIComponent(shareUrl)}`;
 
@@ -283,13 +308,7 @@ async function extractAiChat(shareUrl, env) {
   const responseText = await response.text();
 
   if (!response.ok) {
-    let errMsg = responseText;
-    try {
-      const parsed = JSON.parse(responseText);
-      if (parsed?.error) errMsg = parsed.error;
-    } catch {
-      // keep raw text
-    }
+    const errMsg = summarizeWorkerError(responseText);
     throw new Error(`Worker returned ${response.status}: ${errMsg}`);
   }
 
@@ -964,7 +983,7 @@ async function sendToRenderer(payload, env) {
   const responseText = await response.text();
   if (!response.ok) {
     throw new Error(
-      `Renderer /render returned ${response.status}: ${responseText}`
+      `Renderer /render returned ${response.status}: ${summarizeWorkerError(responseText)}`
     );
   }
 
@@ -1210,7 +1229,9 @@ async function fetchPdf(rendererChatId, env) {
 
   if (!response.ok) {
     const errorText = await response.text();
-    throw new Error(`PDF server returned ${response.status}: ${errorText}`);
+    throw new Error(
+      `PDF server returned ${response.status}: ${summarizeWorkerError(errorText)}`
+    );
   }
 
   const contentType = response.headers.get("content-type") || "";
@@ -1250,7 +1271,9 @@ async function fetchOfflineHtml(rendererChatId, env) {
 
   if (!response.ok) {
     const errorText = await response.text();
-    throw new Error(`Offline HTML server returned ${response.status}: ${errorText}`);
+    throw new Error(
+      `Offline HTML server returned ${response.status}: ${summarizeWorkerError(errorText)}`
+    );
   }
 
   const contentType = response.headers.get("content-type") || "";

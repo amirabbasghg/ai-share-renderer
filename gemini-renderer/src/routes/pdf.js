@@ -5,8 +5,19 @@ import {
 } from "../utils/browser.js";
 
 
+const TAG_REGEX_CACHE = new Map();
+
+function getTagRegex(tagName) {
+  let re = TAG_REGEX_CACHE.get(tagName);
+  if (!re) {
+    re = new RegExp(`<(\\/)?${tagName}\\b[^>]*>`, "gi");
+    TAG_REGEX_CACHE.set(tagName, re);
+  }
+  return re;
+}
+
 function findClosingTagIndex(html, tagName, searchStart) {
-  const tokenRe = new RegExp(`<(\\/)?${tagName}\\b[^>]*>`, "gi");
+  const tokenRe = getTagRegex(tagName);
   tokenRe.lastIndex = searchStart;
   let depth = 1;
   let match;
@@ -28,16 +39,29 @@ function findClosingTagIndex(html, tagName, searchStart) {
   return null;
 }
 
-export function renderLatexForPdf(html) {
+const DEFAULT_PDF_KATEX_BUDGET_MS = 5;
+
+export function renderLatexForPdf(html, options = {}) {
   const openTagRe =
     /<(span|div)\b([^>]*\bclass="[^"]*\bmath-(?:inline|display)\b[^"]*"[^>]*\bdata-latex="([^"]*)"[^>]*)>/gi;
+
+  const budgetMs =
+    typeof options.maxKatexMs === "number"
+      ? options.maxKatexMs
+      : DEFAULT_PDF_KATEX_BUDGET_MS;
+  const startTime =
+    typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+  const mathmlCache = new Map();
 
   let output = "";
   let cursor = 0;
   let match;
+  let budgetExceeded = false;
 
   while ((match = openTagRe.exec(html)) !== null) {
-    const [openTag, rawTag, , encodedLatex] = match;
+    const [, rawTag, , encodedLatex] = match;
     const tag = rawTag.toLowerCase();
     const closeInfo = findClosingTagIndex(html, tag, openTagRe.lastIndex);
     if (!closeInfo) {
@@ -59,22 +83,42 @@ export function renderLatexForPdf(html) {
     }
 
     const isInline = tag === "span";
+    const cacheKey = `${isInline ? "I" : "D"}:${latex}`;
+    let mathml = mathmlCache.get(cacheKey);
 
-    try {
-      /*
-       * اگر KaTeX خطا بدهد، به fallback
-       * خودمان برمی‌گردیم و اجازه نمی‌دهیم
-       * KaTeX خروجی قرمز تولید کند.
-       */
-      const mathml = katex.renderToString(latex, {
-        throwOnError: true,
-        strict: false,
-        output: "mathml",
-        displayMode: !isInline,
-      });
+    if (mathml === undefined) {
+      if (!budgetExceeded && budgetMs > 0) {
+        const now =
+          typeof performance !== "undefined" && typeof performance.now === "function"
+            ? performance.now()
+            : Date.now();
+        if (now - startTime >= budgetMs) {
+          budgetExceeded = true;
+        }
+      }
 
-      if (isInline) {
-        output += `
+      if (!budgetExceeded) {
+        try {
+          mathml = katex.renderToString(latex, {
+            throwOnError: true,
+            strict: false,
+            output: "mathml",
+            displayMode: !isInline,
+          });
+          mathmlCache.set(cacheKey, mathml);
+        } catch {
+          mathml = null;
+          mathmlCache.set(cacheKey, null);
+        }
+      } else {
+        mathml = null;
+      }
+    }
+
+    const innerContent = mathml || fallback;
+
+    if (isInline) {
+      output += `
 <span
   class="pdf-math-inline"
   dir="ltr"
@@ -84,11 +128,11 @@ export function renderLatexForPdf(html) {
     vertical-align: middle;
   "
 >
-  ${mathml}
+  ${innerContent}
 </span>
 `;
-      } else {
-        output += `
+    } else {
+      output += `
 <div
   class="pdf-math-display"
   dir="ltr"
@@ -98,40 +142,9 @@ export function renderLatexForPdf(html) {
     margin: 0.5em 0;
   "
 >
-  ${mathml}
+  ${innerContent}
 </div>
 `;
-      }
-    } catch {
-      if (isInline) {
-        output += `
-<span
-  class="pdf-math-inline"
-  dir="ltr"
-  style="
-    display: inline-block;
-    white-space: nowrap;
-    vertical-align: middle;
-  "
->
-  ${fallback}
-</span>
-`;
-      } else {
-        output += `
-<div
-  class="pdf-math-display"
-  dir="ltr"
-  style="
-    display: block;
-    text-align: center;
-    margin: 0.5em 0;
-  "
->
-  ${fallback}
-</div>
-`;
-      }
     }
   }
 

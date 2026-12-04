@@ -42,15 +42,15 @@ export function renderMessage(message, options = {}) {
       prepared.markdown
     );
 
-  const withMath =
-    restoreMath(
-      html,
-      prepared.math
+  const sanitizedHtml =
+    sanitizeGeneratedHtml(
+      html
     );
 
   const safeHtml =
-    sanitizeGeneratedHtml(
-      withMath
+    restoreMath(
+      sanitizedHtml,
+      prepared.math
     );
 
   /*

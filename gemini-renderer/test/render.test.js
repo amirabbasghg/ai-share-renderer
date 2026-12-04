@@ -237,4 +237,42 @@ test("buildOfflineHtml produces a 100% self-contained offline HTML document with
   assert.ok(!disposition.includes("/"));
 });
 
+test("renderConversationHtml uses client-side KaTeX hydration and renders math-heavy linear algebra conversations rapidly", async () => {
+  const { renderMathBlocksForOffline } = await import("../src/rendering/offline.js");
+
+  const blocks = [];
+  for (let i = 0; i < 60; i++) {
+    blocks.push(
+      `تمرین ${i + 1}: ماتریس $A_{${i}} = \\begin{pmatrix} ${i} & 1 \\\\ 0 & ${i + 2} \\end{pmatrix}$ و دترمینان $\\det(A_{${i}}) = ${i * (i + 2)}$:\n\n$$\\int_0^{${i + 1}} \\frac{x^2 + \\sqrt{x^2 + 1}}{\\alpha_{${i}} + \\beta} \\, dx = \\sum_{k=1}^{n} \\frac{(-1)^k}{k!}$$`
+    );
+  }
+
+  const start = performance.now();
+  const html = renderConversationHtml({
+    title: "حل تمرین‌های جبر خطی و هندسه",
+    sourceUrl: "https://share.gemini.google/JmIVVD3rXAaD",
+    canonicalUrl: "https://example.com/chat/linalg",
+    messages: [{ role: "assistant", text: blocks.join("\n\n"), media: [] }],
+  });
+  const elapsedMs = performance.now() - start;
+
+  // Client-side KaTeX script & hydration hook included (avoids CF Workers Error 1102)
+  assert.ok(html.includes("/dist/katex.min.js"));
+  assert.ok(html.includes("hydrateKatexMath"));
+  assert.ok(html.includes('data-katex-hydrated'));
+
+  // All 180 math expressions preserved with data-latex and lightweight SSR fallback
+  const dataLatexMatches = html.match(/data-latex="/g) || [];
+  assert.equal(dataLatexMatches.length, 180);
+
+  // Should run in a small fraction of a second even cold (vs 600ms+ before fix)
+  assert.ok(elapsedMs < 150, `Expected fast math rendering, took ${elapsedMs.toFixed(1)}ms`);
+
+  // Offline renderer respects maxKatexMs budget gracefully without throwing or losing equations
+  const offlineBudgeted = renderMathBlocksForOffline(html, { maxKatexMs: 1 });
+  const offlineLatexMatches = offlineBudgeted.match(/data-latex="/g) || [];
+  assert.equal(offlineLatexMatches.length, 180);
+});
+
+
 

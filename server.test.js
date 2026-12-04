@@ -1114,6 +1114,72 @@ test("Telegram bot handles html:<id> callback by fetching /html/<id> and sending
   }
 });
 
+test("Telegram bot summarizes Cloudflare Error 1102 HTML responses cleanly without dumping raw HTML", async () => {
+  const { default: botWorker, summarizeWorkerError } = await import(
+    "./telegram-bot/src/index.js"
+  );
+
+  const cf1102Html =
+    "<!DOCTYPE html><html><head><title>Worker exceeded resource limits | Cloudflare</title></head><body><h1>Error 1102</h1><p>Worker exceeded CPU time limit</p></body></html>";
+
+  const summary = summarizeWorkerError(cf1102Html);
+  assert.ok(summary.includes("Error 1102"));
+  assert.ok(!summary.includes("<!DOCTYPE"));
+  assert.ok(!summary.includes("<html"));
+
+  const telegramCalls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const urlStr = String(url);
+    if (urlStr.startsWith("https://api.telegram.org/botTEST_1102_TOKEN/")) {
+      const method = urlStr.split("/").pop();
+      const body =
+        init.body && typeof init.body === "string" ? JSON.parse(init.body) : null;
+      telegramCalls.push({ method, body });
+      return Response.json({ ok: true, result: { message_id: 88 } });
+    }
+    return originalFetch(url, init);
+  };
+
+  try {
+    const fakeEnv = {
+      BOT_TOKEN: "TEST_1102_TOKEN",
+      GEMINI_RENDERER: {
+        async fetch() {
+          return new Response(cf1102Html, {
+            status: 500,
+            headers: { "Content-Type": "text/html" },
+          });
+        },
+      },
+    };
+
+    const res = await botWorker.fetch(
+      new Request("https://bot.example.com/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: {
+            chat: { id: 3003, type: "private" },
+            text: "https://share.gemini.google/JmIVVD3rXAaD",
+          },
+        }),
+      }),
+      fakeEnv
+    );
+
+    assert.equal(res.status, 200);
+    const errorEdit = telegramCalls.find((c) => c.method === "editMessageText");
+    assert.ok(errorEdit);
+    assert.ok(errorEdit.body.text.includes("Error 1102"));
+    assert.ok(!errorEdit.body.text.includes("<!DOCTYPE"));
+    assert.ok(!errorEdit.body.text.includes("<html>"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
 
 
 

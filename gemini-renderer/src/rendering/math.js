@@ -690,69 +690,51 @@ function renderMatrix(
 }
 
 
+function isAsciiLetterCode(code) {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function escapeSingleChar(char) {
+  if (char === "&") return "&amp;";
+  if (char === "<") return "&lt;";
+  if (char === ">") return "&gt;";
+  if (char === '"') return "&quot;";
+  if (char === "'") return "&#39;";
+  return char;
+}
+
 function renderExpression(
   expression
 ) {
   let result = "";
   let i = 0;
+  const len = expression.length;
 
-  while (
-    i < expression.length
-  ) {
-    const char =
-      expression[i];
-
+  while (i < len) {
+    const char = expression[i];
 
     /*
      * LaTeX command
      */
+    if (char === "\\") {
+      let j = i + 1;
 
-    if (
-      char === "\\"
-    ) {
-      let j =
-        i + 1;
-
-      while (
-        j < expression.length &&
-        /[A-Za-z]/.test(
-          expression[j]
-        )
-      ) {
+      while (j < len && isAsciiLetterCode(expression.charCodeAt(j))) {
         j++;
       }
 
       /*
-       * Commands مثل:
-       * \,
-       * \!
-       * \{
-       * \}
+       * Commands مثل: \, \! \{ \}
        */
-
-      if (
-        j === i + 1
-      ) {
-        const escaped =
-          expression[j];
+      if (j === i + 1) {
+        const escaped = expression[j];
 
         if (
           escaped === "_" ||
           escaped === "%" ||
           escaped === "$" ||
           escaped === "&" ||
-          escaped === "#"
-        ) {
-          result +=
-            escapeHtml(
-              escaped
-            );
-
-          i += 2;
-          continue;
-        }
-
-        if (
+          escaped === "#" ||
           escaped === "{" ||
           escaped === "}" ||
           escaped === "[" ||
@@ -760,170 +742,80 @@ function renderExpression(
           escaped === "(" ||
           escaped === ")" ||
           escaped === "|" ||
-          escaped === "\\" 
+          escaped === "\\"
         ) {
-          result +=
-            escapeHtml(
-              escaped
-            );
-
+          result += escapeSingleChar(escaped);
           i += 2;
           continue;
         }
 
-        if (
-          escaped === ","
-        ) {
+        if (escaped === "," || escaped === ";" || escaped === ":") {
           result += " ";
           i += 2;
           continue;
         }
 
-        if (
-          escaped === ";" ||
-          escaped === ":"
-        ) {
-          result += " ";
-          i += 2;
-          continue;
-        }
-
-        if (
-          escaped === "!"
-        ) {
+        if (escaped === "!") {
           i += 2;
           continue;
         }
       }
 
-
-      const command =
-        expression.slice(
-          i + 1,
-          j
-        );
+      const command = expression.slice(i + 1, j);
 
       /*
        * \begin{bmatrix} ... \end{bmatrix}
        */
+      if (command === "begin") {
+        const env = readGroup(expression, j);
+        const endTag = `\\end{${env.value}}`;
+        const endIndex = expression.indexOf(endTag, env.next);
 
-      if (
-        command === "begin"
-      ) {
-        const env =
-          readGroup(
-            expression,
-            j
+        if (endIndex !== -1) {
+          result += renderMatrix(
+            env.value,
+            expression.slice(env.next, endIndex)
           );
-
-        const endTag =
-          `\\end{${env.value}}`;
-
-        const endIndex =
-          expression.indexOf(
-            endTag,
-            env.next
-          );
-
-        if (
-          endIndex !== -1
-        ) {
-          result +=
-            renderMatrix(
-              env.value,
-              expression.slice(
-                env.next,
-                endIndex
-              )
-            );
-
-          i =
-            endIndex +
-            endTag.length;
-
+          i = endIndex + endTag.length;
           continue;
         }
       }
 
-      const rendered =
-        renderCommand(
-          command,
-          expression,
-          j
-        );
-
-      result +=
-        rendered.html;
-
-      i =
-        rendered.next;
-
+      const rendered = renderCommand(command, expression, j);
+      result += rendered.html;
+      i = rendered.next;
       continue;
     }
-
 
     /*
      * Superscript
      */
-
-    if (
-      char === "^"
-    ) {
-      const group =
-        readGroup(
-          expression,
-          i + 1
-        );
-
-      result +=
-        `<sup>${renderExpression(group.value)}</sup>`;
-
-      i =
-        group.next;
-
+    if (char === "^") {
+      const group = readGroup(expression, i + 1);
+      result += `<sup>${renderExpression(group.value)}</sup>`;
+      i = group.next;
       continue;
     }
-
 
     /*
      * Subscript
      */
-
-    if (
-      char === "_"
-    ) {
-      const group =
-        readGroup(
-          expression,
-          i + 1
-        );
-
-      result +=
-        `<sub>${renderExpression(group.value)}</sub>`;
-
-      i =
-        group.next;
-
+    if (char === "_") {
+      const group = readGroup(expression, i + 1);
+      result += `<sub>${renderExpression(group.value)}</sub>`;
+      i = group.next;
       continue;
     }
-
 
     /*
      * Ignore LaTeX braces
      */
-
-    if (
-      char === "{" ||
-      char === "}"
-    ) {
+    if (char === "{" || char === "}") {
       i++;
       continue;
     }
 
-
-    result +=
-      escapeHtml(char);
-
+    result += escapeSingleChar(char);
     i++;
   }
 
@@ -1005,48 +897,58 @@ export function restoreMath(
   html,
   mathItems
 ) {
-  let result = html;
-
-  for (
-    const item of mathItems
-  ) {
-    const { html: rendered } = renderMathToKatex(
-      item.expression,
-      Boolean(item.display)
-    );
-
-    /*
-     * LaTeX اصلی را نگه می‌داریم
-     * تا هم در وب‌ویو با کلیک کپی شود و هم PDF
-     * بتواند آن را به MathML تبدیل کند.
-     */
-
-    const encodedLatex =
-      encodeURIComponent(
-        item.expression
-      );
-
-    const safeEncoded = escapeAttribute(encodedLatex);
-
-    const wrapped =
-      item.display
-        ? `<div class="math-display" dir="ltr" data-latex="${safeEncoded}" role="button" tabindex="0" title="Tap to copy LaTeX" aria-label="Copy LaTeX equation">${rendered}</div>`
-        : `<span class="math-inline" dir="ltr" data-latex="${safeEncoded}" role="button" tabindex="0" title="Tap to copy LaTeX" aria-label="Copy LaTeX expression">${rendered}</span>`;
-
-    if (item.display) {
-      const wrappedParaRe = new RegExp(
-        `<p(?:\\s[^>]*)?>\\s*${item.token}\\s*</p>`,
-        "g"
-      );
-      result = result.replace(wrappedParaRe, () => wrapped);
-    }
-
-    result =
-      result.replaceAll(
-        item.token,
-        () => wrapped
-      );
+  if (!Array.isArray(mathItems) || mathItems.length === 0) {
+    return html;
   }
 
-  return result;
+  const itemByToken = new Map();
+  for (const item of mathItems) {
+    itemByToken.set(item.token, item);
+  }
+
+  const renderedCache = new Map();
+
+  const renderItem = (item) => {
+    const cacheKey = `${item.display ? "D" : "I"}:${item.expression}`;
+    const cached = renderedCache.get(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    let fallback;
+    try {
+      fallback = renderExpression(item.expression);
+    } catch {
+      fallback = escapeHtml(item.expression);
+    }
+
+    const encodedLatex = encodeURIComponent(item.expression);
+    const safeEncoded = escapeAttribute(encodedLatex);
+
+    const renderedHtml = item.display
+      ? `<div class="math-display" dir="ltr" data-latex="${safeEncoded}" role="button" tabindex="0" title="Tap to copy LaTeX" aria-label="Copy LaTeX equation">` +
+        `<span class="katex-display" dir="ltr"><span class="katex" dir="ltr">${fallback}</span></span>` +
+        `</div>`
+      : `<span class="math-inline" dir="ltr" data-latex="${safeEncoded}" role="button" tabindex="0" title="Tap to copy LaTeX" aria-label="Copy LaTeX expression">` +
+        `<span class="katex" dir="ltr">${fallback}</span>` +
+        `</span>`;
+
+    renderedCache.set(cacheKey, renderedHtml);
+    return renderedHtml;
+  };
+
+  /*
+   * Single-pass O(N) token restoration.
+   * Unwraps <p> around block display math tokens to keep valid HTML5
+   * and avoids O(N^2) repeated string scanning on math-heavy chats.
+   */
+  return String(html).replace(
+    /<p(?:\s[^>]*)?>\s*(MATHDISPLAYTOKEN\d+X)\s*<\/p>|(MATH(?:DISPLAY|INLINE)TOKEN\d+X)/gi,
+    (full, displayInPara, bareToken) => {
+      const token = displayInPara || bareToken;
+      const item = itemByToken.get(token);
+      if (!item) return full;
+      return renderItem(item);
+    }
+  );
 }
