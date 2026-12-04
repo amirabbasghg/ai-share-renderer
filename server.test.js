@@ -946,10 +946,174 @@ test("Telegram bot attaches Mini App web_app button in private chats and falls b
         url: "https://gemini-renderer.hsynysydamyrbas.workers.dev/chat/mini1234app5678",
       },
     });
+    assert.deepEqual(ivEdit.body.reply_markup.inline_keyboard[1][0], {
+      text: "🌐 فایل HTML آفلاین",
+      callback_data: "html:mini1234app5678",
+    });
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("GET /html/:id, GET /chat/:id?format=offline, and POST /render?format=offline serve self-contained offline .html attachments", async () => {
+  const app = await startTestServer({ renderToken: "offline-secret" });
+  try {
+    const res = await fetch(`${app.baseUrl}/html/demo`);
+    assert.equal(res.status, 200);
+    assert.equal(
+      (res.headers.get("content-type") || "").toLowerCase(),
+      "text/html; charset=utf-8"
+    );
+    const disposition = res.headers.get("content-disposition") || "";
+    assert.ok(disposition.startsWith("attachment;"));
+    assert.ok(disposition.includes(".html"));
+    const html = await res.text();
+    assert.ok(!/<link\b/i.test(html));
+    assert.ok(!/<script\b[^>]*\bsrc=/i.test(html));
+    assert.ok(html.includes("<math"));
+    assert.ok(html.includes('id="theme-toggle"'));
+    assert.ok(html.includes('class="code-copy-btn"'));
+
+    // ?format=offline on /chat/:id
+    const queryRes = await fetch(`${app.baseUrl}/chat/demo?format=offline`);
+    assert.equal(queryRes.status, 200);
+    assert.ok((queryRes.headers.get("content-disposition") || "").startsWith("attachment;"));
+
+    // Invalid & missing IDs
+    const badRes = await fetch(`${app.baseUrl}/html/../../etc/passwd`);
+    assert.equal(badRes.status, 400);
+    const missingRes = await fetch(`${app.baseUrl}/html/doesNotExist123`);
+    assert.equal(missingRes.status, 404);
+
+    // POST /render returns htmlUrl and supports ?format=offline
+    const renderJsonRes = await fetch(`${app.baseUrl}/render`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer offline-secret",
+      },
+      body: JSON.stringify({
+        title: "Offline Render Check",
+        turns: [{ role: "model", text: "Result: $x^2 + y^2 = r^2$" }],
+      }),
+    });
+    assert.equal(renderJsonRes.status, 200);
+    const json = await renderJsonRes.json();
+    assert.ok(json.htmlUrl.startsWith(`${app.baseUrl}/html/`));
+
+    const directOfflineRes = await fetch(`${app.baseUrl}/render?format=offline`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer offline-secret",
+      },
+      body: JSON.stringify({
+        title: "Direct Offline Export",
+        turns: [{ role: "model", text: "Formula: $$E = mc^2$$" }],
+      }),
+    });
+    assert.equal(directOfflineRes.status, 200);
+    assert.ok(
+      (directOfflineRes.headers.get("content-disposition") || "").includes(
+        'filename="Direct-Offline-Export.html"'
+      )
+    );
+    const directHtml = await directOfflineRes.text();
+    assert.ok(directHtml.includes("<math"));
+    assert.ok(!directHtml.includes("telegram.org"));
+  } finally {
+    await app.close();
+  }
+});
+
+test("Telegram bot handles html:<id> callback by fetching /html/<id> and sending a .html document with Persian offline caption", async () => {
+  const { default: botWorker } = await import("./telegram-bot/src/index.js");
+  const renderApp = await startTestServer();
+  const telegramCalls = [];
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (url, init = {}) => {
+    const urlStr = String(url);
+    if (urlStr.startsWith("https://api.telegram.org/botTEST_OFFLINE_TOKEN/")) {
+      const method = urlStr.split("/").pop();
+      if (method === "sendDocument" && init.body instanceof FormData) {
+        const doc = init.body.get("document");
+        const caption = init.body.get("caption");
+        const chatId = init.body.get("chat_id");
+        const docText = await doc.text();
+        telegramCalls.push({
+          method,
+          chatId,
+          fileName: doc.name,
+          mimeType: doc.type,
+          caption,
+          docText,
+        });
+        return Response.json({ ok: true, result: { message_id: 77 } });
+      }
+      const body =
+        init.body && typeof init.body === "string" ? JSON.parse(init.body) : null;
+      telegramCalls.push({ method, body });
+      return Response.json({ ok: true, result: { message_id: 77 } });
+    }
+    return originalFetch(url, init);
+  };
+
+  try {
+    const fakeEnv = {
+      BOT_TOKEN: "TEST_OFFLINE_TOKEN",
+      GEMINI_RENDERER: {
+        fetch(url, init) {
+          const parsed = new URL(url);
+          return originalFetch(
+            `${renderApp.baseUrl}${parsed.pathname}${parsed.search}`,
+            init
+          );
+        },
+      },
+    };
+
+    const cbReq = new Request("https://bot.example.com/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        callback_query: {
+          id: "cb-html-1",
+          data: "html:demo",
+          message: { chat: { id: 2002, type: "private" }, message_id: 77 },
+        },
+      }),
+    });
+
+    const res = await botWorker.fetch(cbReq, fakeEnv);
+    assert.equal(res.status, 200);
+
+    const docCall = telegramCalls.find((c) => c.method === "sendDocument");
+    assert.ok(docCall, "Expected sendDocument call for offline HTML");
+    assert.equal(docCall.chatId, "2002");
+    assert.ok(docCall.fileName.endsWith(".html"));
+    assert.ok(docCall.caption.includes("آفلاین"));
+    assert.ok(docCall.caption.includes("مرورگر"));
+    assert.ok(docCall.docText.includes("<math"));
+    assert.ok(docCall.docText.includes('id="theme-toggle"'));
+    assert.ok(!docCall.docText.includes("telegram.org"));
+    assert.ok(!/<link\b/i.test(docCall.docText));
+
+    const finalEdit = telegramCalls[telegramCalls.length - 1];
+    assert.equal(finalEdit.method, "editMessageText");
+    assert.ok(finalEdit.body.text.includes("فایل HTML آفلاین"));
+    assert.deepEqual(finalEdit.body.reply_markup.inline_keyboard[0][0], {
+      text: "📖 مشاهده تعاملی (Mini App)",
+      web_app: {
+        url: "https://gemini-renderer.hsynysydamyrbas.workers.dev/chat/demo",
+      },
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    await renderApp.close();
+  }
+});
+
 
 
 

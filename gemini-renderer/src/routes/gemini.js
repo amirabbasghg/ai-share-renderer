@@ -82,6 +82,18 @@ export async function handleGemini(url, env) {
     }
 
     /*
+     * حالت فایل HTML آفلاین (ریدایرکت به مسیر /html/{id})
+     */
+    if (format === "offline") {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: `/html/${chatId}`,
+        },
+      });
+    }
+
+    /*
      * لینک‌های عمومی
      */
     const chatUrl =
@@ -89,6 +101,9 @@ export async function handleGemini(url, env) {
 
     const pdfUrl =
       `${url.origin}/pdf/${chatId}`;
+
+    const htmlUrl =
+      `${url.origin}/html/${chatId}`;
 
     /*
      * پاسخ JSON
@@ -104,6 +119,8 @@ export async function handleGemini(url, env) {
       chatUrl,
 
       pdfUrl,
+
+      htmlUrl,
 
       sourceUrl:
         result.sourceUrl,

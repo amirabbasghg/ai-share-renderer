@@ -937,6 +937,40 @@ function enforceLtrOnKatexHtml(katexHtml) {
     .replace(/<span class="katex">/g, '<span class="katex" dir="ltr">');
 }
 
+export function renderMathForOffline(expression, display = false) {
+  try {
+    const rendered = katex.renderToString(expression, {
+      displayMode: Boolean(display),
+      throwOnError: true,
+      strict: false,
+      trust: false,
+      output: "mathml",
+    });
+    const ltrHtml = enforceLtrOnKatexHtml(rendered).replace(
+      /<math(\s|>)/g,
+      '<math dir="ltr"$1'
+    );
+    return {
+      html: ltrHtml,
+      usedKatex: true,
+    };
+  } catch {
+    let fallback;
+    try {
+      fallback = renderExpression(expression);
+    } catch {
+      fallback = escapeHtml(expression);
+    }
+    const wrappedFallback = display
+      ? `<span class="katex-display" dir="ltr"><span class="katex" dir="ltr">${fallback}</span></span>`
+      : `<span class="katex" dir="ltr">${fallback}</span>`;
+    return {
+      html: wrappedFallback,
+      usedKatex: false,
+    };
+  }
+}
+
 export function renderMathToKatex(expression, display = false) {
   try {
     const rendered = katex.renderToString(expression, {

@@ -162,3 +162,79 @@ test("renderLatexForPdf cleanly replaces nested KaTeX SSR spans/divs with MathML
   assert.ok(!pdfHtml.includes('class="math-display"'));
 });
 
+test("buildOfflineHtml produces a 100% self-contained offline HTML document with zero external dependencies, KaTeX MathML, theme toggle, and copy UX", async () => {
+  const { buildOfflineHtml } = await import("../src/rendering/offline.js");
+  const { buildOfflineContentDisposition } = await import("../src/routes/html.js");
+
+  const storedHtml = renderConversationHtml({
+    title: "درس معادلات / دیفرانسیل: فصل ۱",
+    sourceUrl: "https://gemini.google.com/share/offline1",
+    canonicalUrl: "https://example.com/chat/offline1",
+    messages: [
+      {
+        role: "user",
+        text: "معادله اویلر چیست؟",
+        media: [],
+      },
+      {
+        role: "assistant",
+        text: [
+          "رابطه اویلر به صورت $e^{i\\pi} + 1 = 0$ و همچنین \\(\\cos\\theta + i\\sin\\theta\\) نوشته می‌شود:",
+          "",
+          "$$\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}$$",
+          "",
+          "```python",
+          "import cmath",
+          "print(round((cmath.exp(1j * cmath.pi) + 1).real, 6))",
+          "```",
+        ].join("\n"),
+        media: [],
+      },
+    ],
+  });
+
+  const offlineHtml = buildOfflineHtml(storedHtml);
+
+  // Zero external network assets (no <link>, no <script src>, no CDN URLs, no relative fonts/*.woff2)
+  assert.ok(!/<link\b/i.test(offlineHtml));
+  assert.ok(!/<script\b[^>]*\bsrc=/i.test(offlineHtml));
+  assert.ok(!offlineHtml.includes("fonts.googleapis.com"));
+  assert.ok(!offlineHtml.includes("cdn.jsdelivr.net"));
+  assert.ok(!offlineHtml.includes("telegram.org"));
+  assert.ok(!offlineHtml.includes("fonts/KaTeX_"));
+
+  // Single inline <style> and single inline <script>
+  assert.equal((offlineHtml.match(/<style>/g) || []).length, 1);
+  assert.equal((offlineHtml.match(/<script>/g) || []).length, 1);
+
+  // Server-side KaTeX MathML output with preserved data-latex & LTR isolation
+  assert.ok(offlineHtml.includes("<math"));
+  assert.ok(offlineHtml.includes('dir="ltr"'));
+  assert.ok(offlineHtml.includes('dir="auto"'));
+  assert.ok(
+    offlineHtml.includes(`data-latex="${encodeURIComponent("e^{i\\pi} + 1 = 0")}"`)
+  );
+  assert.ok(
+    offlineHtml.includes(
+      `data-latex="${encodeURIComponent("\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}")}"`
+    )
+  );
+
+  // Offline interactive controls: theme toggle, LaTeX copy, code copy
+  assert.ok(offlineHtml.includes('id="theme-toggle"'));
+  assert.ok(offlineHtml.includes('class="code-copy-btn"'));
+  assert.ok(offlineHtml.includes('"LaTeX copied"'));
+  assert.ok(offlineHtml.includes("execCommand"));
+
+  // Content-Disposition sanitization
+  const disposition = buildOfflineContentDisposition(
+    'درس معادلات / دیفرانسیل: "فصل ۱"',
+    "abc123"
+  );
+  assert.ok(disposition.startsWith("attachment; filename="));
+  assert.ok(disposition.includes('.html"'));
+  assert.ok(disposition.includes("filename*=UTF-8''"));
+  assert.ok(!disposition.includes("/"));
+});
+
+

@@ -1,8 +1,13 @@
-// Stripped for Node.js runtime: legacy Cloudflare Worker prototype
-// import puppeteer from "@cloudflare/puppeteer";
+// TypeScript worker entrypoint delegating renderer routes (including /html/:id offline export)
+import rendererWorker from "./index.js";
 
 interface Env {
   BROWSER?: { launch?: () => Promise<any> };
+  GEMINI_CHATS?: {
+    get: (key: string) => Promise<string | null>;
+    put: (key: string, value: string) => Promise<void>;
+  };
+  RENDER_TOKEN?: string;
 }
 
 export default {
@@ -11,6 +16,18 @@ export default {
     env: Env,
   ): Promise<Response> {
     const requestUrl = new URL(request.url);
+
+    if (
+      requestUrl.pathname.startsWith("/html/") ||
+      requestUrl.pathname.startsWith("/chat/") ||
+      requestUrl.pathname.startsWith("/pdf/") ||
+      requestUrl.pathname === "/render" ||
+      requestUrl.pathname === "/image" ||
+      requestUrl.pathname === "/gemini-video" ||
+      requestUrl.searchParams.get("format") === "offline"
+    ) {
+      return rendererWorker.fetch(request, env);
+    }
 
     const targetUrl = requestUrl.searchParams.get("url");
 

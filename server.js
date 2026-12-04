@@ -275,7 +275,8 @@ export function renderLandingPage(origin) {
           <div>
             <label for="output-format">Output Format</label>
             <select id="output-format" name="format">
-              <option value="html">Instant View (HTML)</option>
+              <option value="html">Instant View / Mini App (HTML)</option>
+              <option value="offline">Offline Standalone HTML (.html)</option>
               <option value="pdf">PDF / Print View</option>
               <option value="json">JSON Metadata</option>
             </select>
@@ -285,6 +286,7 @@ export function renderLandingPage(origin) {
           <button type="submit">Render Conversation</button>
           <a class="secondary-link" href="/chat/demo-chatgpt">Sample ChatGPT Chat</a>
           <a class="secondary-link" href="/chat/demo">Sample Gemini Chat</a>
+          <a class="secondary-link" href="/html/demo">Download Offline HTML</a>
           <a class="secondary-link" href="/pdf/demo-chatgpt">Sample PDF / Print View</a>
         </div>
       </form>
@@ -303,11 +305,15 @@ export function renderLandingPage(origin) {
         <tbody>
           <tr>
             <td class="route-cell"><code>GET /?url=&lt;share_url&gt;</code></td>
-            <td>Extracts a public ChatGPT or Gemini share, stores rendered HTML, and returns JSON metadata + <code>chatUrl</code> + <code>pdfUrl</code>.</td>
+            <td>Extracts a public ChatGPT or Gemini share, stores rendered HTML, and returns JSON metadata + <code>chatUrl</code> + <code>pdfUrl</code> + <code>htmlUrl</code>.</td>
           </tr>
           <tr>
             <td class="route-cell"><code>GET /?url=&lt;share_url&gt;&amp;format=html</code></td>
-            <td>Extracts and returns Instant View HTML directly.</td>
+            <td>Extracts and returns Instant View / Mini App HTML directly.</td>
+          </tr>
+          <tr>
+            <td class="route-cell"><code>GET /?url=&lt;share_url&gt;&amp;format=offline</code></td>
+            <td>Extracts, stores, and redirects to <code>/html/:id</code> for a self-contained offline <code>.html</code> download.</td>
           </tr>
           <tr>
             <td class="route-cell"><code>GET /?url=&lt;share_url&gt;&amp;format=pdf</code></td>
@@ -315,7 +321,11 @@ export function renderLandingPage(origin) {
           </tr>
           <tr>
             <td class="route-cell"><code>GET /chat/:id</code></td>
-            <td>Serves a stored rendered conversation (<a href="/chat/demo-chatgpt">/chat/demo-chatgpt</a> or <a href="/chat/demo">/chat/demo</a>).</td>
+            <td>Serves a stored rendered conversation (<a href="/chat/demo-chatgpt">/chat/demo-chatgpt</a> or <a href="/chat/demo">/chat/demo</a>). Append <code>?format=offline</code> to download offline HTML.</td>
+          </tr>
+          <tr>
+            <td class="route-cell"><code>GET /html/:id</code></td>
+            <td>Downloads a 100% self-contained offline <code>.html</code> file with server-rendered KaTeX MathML, Light/Dark toggle, and copy buttons (<a href="/html/demo">/html/demo</a>).</td>
           </tr>
           <tr>
             <td class="route-cell"><code>GET /pdf/:id</code></td>

@@ -132,7 +132,7 @@ async function handleMessage(message, env) {
       [
         "🤖 <b>AI Share Renderer Bot</b>",
         "",
-        "۱) <b>تبدیل لینک اشتراک‌گذاری Gemini و ChatGPT به Instant View، Mini App و PDF:</b>",
+        "۱) <b>تبدیل لینک اشتراک‌گذاری Gemini و ChatGPT به Instant View، Mini App، فایل HTML آفلاین و PDF:</b>",
         "• <code>https://chatgpt.com/share/...</code> / <code>/s/...</code>",
         "• <code>https://gemini.google.com/share/...</code>",
         "• <code>https://share.gemini.google/...</code>",
@@ -141,7 +141,7 @@ async function handleMessage(message, env) {
         "۲) <b>ارسال مستقیم ویدیو یا فایل صوتی به Gemini (تا ۲۰ مگابایت):</b>",
         `• بدون کپشن: با پرامپت پیش‌فرض اجرا می‌شود:\n  <code>${escapeHtml(activeDefaultPrompt)}</code>`,
         "• با کپشن دلخواه: دقیقاً همان متن کپشن به‌عنوان پرامپت به Gemini ارسال می‌شود.",
-        "• خروجی به‌صورت لینک <b>Instant View</b>، نمایش تعاملی <b>Mini App</b>، لینک <b>Source</b> و دکمه <b>PDF</b> تحویل داده می‌شود.",
+        "• خروجی به‌صورت لینک <b>Instant View</b>، نمایش تعاملی <b>Mini App</b>، <b>فایل HTML آفلاین</b>، لینک <b>Source</b> و دکمه <b>PDF</b> تحویل داده می‌شود.",
       ].join("\n"),
       env
     );
@@ -258,6 +258,7 @@ async function handleAiShare(shareUrl, chatId, chatType, env) {
               },
             ],
             [buildInteractiveViewButton(publicChatUrl, chatType)],
+            [buildOfflineHtmlButton(rendererChatId)],
           ],
         },
       },
@@ -640,6 +641,7 @@ async function handleMediaMessage(media, caption, chatId, chatType, env) {
                 text: "📄 PDF",
                 callback_data: `pdf:${rendererChatId}`,
               },
+              buildOfflineHtmlButton(rendererChatId),
             ],
             [buildInteractiveViewButton(publicChatUrl, chatType)],
           ],
@@ -1029,6 +1031,13 @@ export function buildInteractiveViewButton(url, chatType) {
   };
 }
 
+export function buildOfflineHtmlButton(rendererChatId) {
+  return {
+    text: "🌐 فایل HTML آفلاین",
+    callback_data: `html:${rendererChatId}`,
+  };
+}
+
 async function handleCallbackQuery(callbackQuery, env) {
   const callbackId = callbackQuery.id;
   const chatId = callbackQuery.message.chat.id;
@@ -1045,6 +1054,11 @@ async function handleCallbackQuery(callbackQuery, env) {
 
   if (data.startsWith("pdf:")) {
     await handlePdfCallback(data, chatId, chatType, messageId, env);
+    return;
+  }
+
+  if (data.startsWith("html:")) {
+    await handleOfflineHtmlCallback(data, chatId, chatType, messageId, env);
   }
 }
 
@@ -1064,7 +1078,10 @@ async function handleInstantViewCallback(data, chatId, chatType, messageId, env)
     `⚡ <a href="${escapeAttr(ivUrl)}">Instant View</a> | 🔗 <a href="${escapeAttr(publicChatUrl)}">Source</a>`,
     env,
     {
-      inline_keyboard: [[buildInteractiveViewButton(publicChatUrl, chatType)]],
+      inline_keyboard: [
+        [buildInteractiveViewButton(publicChatUrl, chatType)],
+        [buildOfflineHtmlButton(rendererChatId)],
+      ],
     }
   );
 }
@@ -1090,7 +1107,10 @@ async function handlePdfCallback(data, chatId, chatType, messageId, env) {
       `✅ فایل PDF آماده و ارسال شد.\n🔗 <a href="${escapeAttr(publicChatUrl)}">Source</a>`,
       env,
       {
-        inline_keyboard: [[buildInteractiveViewButton(publicChatUrl, chatType)]],
+        inline_keyboard: [
+          [buildInteractiveViewButton(publicChatUrl, chatType)],
+          [buildOfflineHtmlButton(rendererChatId)],
+        ],
       }
     );
   } catch (error) {
@@ -1099,6 +1119,41 @@ async function handlePdfCallback(data, chatId, chatType, messageId, env) {
       chatId,
       messageId,
       `❌ خطا در ساخت PDF:\n\n${escapeHtml(error.message)}`,
+      env
+    );
+  }
+}
+
+async function handleOfflineHtmlCallback(data, chatId, chatType, messageId, env) {
+  const rendererChatId = data.slice(5).trim();
+  if (!CHAT_ID_RE.test(rendererChatId)) {
+    await safeEditMessage(chatId, messageId, "❌ شناسه مکالمه نامعتبر است.", env);
+    return;
+  }
+
+  const publicChatUrl = `${GEMINI_RENDERER}/chat/${rendererChatId}`;
+
+  await safeEditMessage(chatId, messageId, "🌐 در حال ساخت فایل HTML آفلاین...", env);
+
+  try {
+    const { htmlBytes, fileName } = await fetchOfflineHtml(rendererChatId, env);
+    await sendOfflineHtml(chatId, fileName, htmlBytes, env);
+
+    await safeEditMessage(
+      chatId,
+      messageId,
+      `✅ فایل HTML آفلاین آماده و ارسال شد.\n🔗 <a href="${escapeAttr(publicChatUrl)}">Source</a>`,
+      env,
+      {
+        inline_keyboard: [[buildInteractiveViewButton(publicChatUrl, chatType)]],
+      }
+    );
+  } catch (error) {
+    console.error("Offline HTML error:", error);
+    await safeEditMessage(
+      chatId,
+      messageId,
+      `❌ خطا در ساخت فایل HTML آفلاین:\n\n${escapeHtml(error.message)}`,
       env
     );
   }
@@ -1129,6 +1184,15 @@ function sanitizeFilename(name, fallbackId) {
   let clean = name.replace(/[/\\?%*:|"<>]/g, "_").trim();
   if (!clean.toLowerCase().endsWith(".pdf")) {
     clean += ".pdf";
+  }
+  return clean;
+}
+
+function sanitizeHtmlFilename(name, fallbackId) {
+  if (!name) return `chat-${fallbackId}.html`;
+  let clean = name.replace(/[/\\?%*:|"<>]/g, "_").trim();
+  if (!clean.toLowerCase().endsWith(".html")) {
+    clean += ".html";
   }
   return clean;
 }
@@ -1173,6 +1237,40 @@ async function fetchPdf(rendererChatId, env) {
   return { pdf, fileName };
 }
 
+async function fetchOfflineHtml(rendererChatId, env) {
+  const offlineUrl = `${GEMINI_RENDERER}/html/${rendererChatId}`;
+  const response = await rendererFetch(
+    offlineUrl,
+    {
+      method: "GET",
+      headers: { Accept: "text/html" },
+    },
+    env
+  );
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`Offline HTML server returned ${response.status}: ${errorText}`);
+  }
+
+  const contentType = response.headers.get("content-type") || "";
+  if (!contentType.toLowerCase().includes("text/html")) {
+    throw new Error(
+      `Unexpected offline HTML content-type: ${contentType || "unknown"}`
+    );
+  }
+
+  const disposition =
+    response.headers.get("content-disposition") ||
+    response.headers.get("Content-Disposition");
+
+  let fileName = extractFilenameFromHeader(disposition);
+  fileName = sanitizeHtmlFilename(fileName, rendererChatId);
+  const htmlBytes = await response.arrayBuffer();
+
+  return { htmlBytes, fileName };
+}
+
 async function sendPdf(chatId, fileName, pdf, env) {
   const form = new FormData();
   form.append("chat_id", String(chatId));
@@ -1180,6 +1278,33 @@ async function sendPdf(chatId, fileName, pdf, env) {
     "document",
     new Blob([pdf], { type: "application/pdf" }),
     fileName
+  );
+
+  const response = await fetch(
+    `https://api.telegram.org/bot${env.BOT_TOKEN}/sendDocument`,
+    {
+      method: "POST",
+      body: form,
+    }
+  );
+
+  const result = await response.json();
+  if (!response.ok || !result.ok) {
+    throw new Error(`Telegram sendDocument failed: ${JSON.stringify(result)}`);
+  }
+}
+
+async function sendOfflineHtml(chatId, fileName, htmlBytes, env) {
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  form.append(
+    "document",
+    new Blob([htmlBytes], { type: "text/html; charset=utf-8" }),
+    fileName
+  );
+  form.append(
+    "caption",
+    "🌐 فایل HTML آفلاین — بدون نیاز به اینترنت در هر مرورگری با نمایش کامل فرمول‌های ریاضی، کدها و تغییر تم روشن/تیره باز می‌شود."
   );
 
   const response = await fetch(

@@ -1,6 +1,11 @@
 import { WEB_VIEW_CSP } from "../rendering/conversation.js";
+import { handleOfflineHtml } from "./html.js";
 
 export async function handleChat(url, env) {
+  if (url.searchParams.get("format") === "offline") {
+    return handleOfflineHtml(url, env);
+  }
+
   const chatId =
     url.pathname
       .slice("/chat/".length)

@@ -2,6 +2,7 @@ import {
   renderConversationHtml,
   WEB_VIEW_CSP,
 } from "../rendering/conversation.js";
+import { createOfflineHtmlResponse } from "./html.js";
 
 function timingSafeStringEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string") {
@@ -131,8 +132,15 @@ export async function handleRender(request, url, env) {
 
   const chatUrl = `${url.origin}/chat/${chatId}`;
   const pdfUrl = `${url.origin}/pdf/${chatId}`;
+  const htmlUrl = `${url.origin}/html/${chatId}`;
 
-  if (url.searchParams.get("format") === "html") {
+  const format = url.searchParams.get("format");
+
+  if (format === "offline") {
+    return createOfflineHtmlResponse(html, chatId);
+  }
+
+  if (format === "html") {
     return new Response(html, {
       status: 200,
       headers: {
@@ -149,6 +157,7 @@ export async function handleRender(request, url, env) {
     chatUrl,
     webAppUrl: chatUrl,
     pdfUrl,
+    htmlUrl,
     title,
   });
 }

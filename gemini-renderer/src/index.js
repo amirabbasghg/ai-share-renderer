@@ -2,6 +2,7 @@ import { handleImage } from "./routes/image.js";
 import { handleChat } from "./routes/chat.js";
 import { handleGemini } from "./routes/gemini.js";
 import { handlePdf } from "./routes/pdf.js";
+import { handleOfflineHtml } from "./routes/html.js";
 import { handleRender } from "./routes/render.js";
 import { handleGeminiVideo } from "./routes/geminiVideo.js";
 
@@ -51,6 +52,18 @@ export default {
     if (url.pathname.startsWith("/pdf/")) {
       return handlePdf(url, env, request);
     }
+
+    /*
+     * =========================================
+     * GET /html/{id}
+     * Download standalone offline HTML file
+     * =========================================
+     */
+
+    if (url.pathname.startsWith("/html/")) {
+      return handleOfflineHtml(url, env);
+    }
+
     /*
      * =========================================
      * GET /chat/{id}
