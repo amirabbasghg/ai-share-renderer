@@ -279,5 +279,48 @@ test("renderConversationHtml keeps Mini App on KaTeX while MathJax HTML export h
   assert.ok(offElapsedMs < 50, `Expected ultra-fast MathJax HTML export, took ${offElapsedMs.toFixed(1)}ms`);
 });
 
+test("buildOfflineHtml and renderLatexForPdf preserve prime single-quotes like R(s, a, s') without &#039; Misplaced & corruption", async () => {
+  const { buildOfflineHtml } = await import("../src/rendering/offline.js");
+
+  const storedHtml = renderConversationHtml({
+    title: "تکرار ارزش MDP",
+    sourceUrl: "https://gemini.google.com/share/mdp1",
+    canonicalUrl: "https://example.com/chat/mdp1",
+    messages: [
+      {
+        role: "assistant",
+        text: [
+          "پاداش به صورت $R(s, a, s')$ و شرط $0 \\le R(s, a, s') \\le R_{\\max}$ است.",
+          "",
+          "$$V_{k+1}(s) = \\max_a \\left( R(s, a) + \\gamma \\sum_{s'} P(s' \\mid s, a) V_k(s') \\right)$$",
+        ].join("\n"),
+        media: [],
+      },
+    ],
+  });
+
+  // Stored HTML contains HTML-escaped &#039; inside data-latex
+  assert.ok(storedHtml.includes("&#039;"));
+
+  // Offline MathJax HTML export must unescape &#039; before re-encoding and encode ' as %27
+  const offlineHtml = buildOfflineHtml(storedHtml);
+  assert.ok(!offlineHtml.includes("%26%23039%3B"));
+  assert.ok(!offlineHtml.includes("&#039;"));
+
+  const attrMatches = [...offlineHtml.matchAll(/data-latex="([^"]*)"/g)].map((m) =>
+    decodeURIComponent(m[1])
+  );
+  assert.equal(attrMatches.length, 3);
+  assert.equal(attrMatches[0], "R(s, a, s')");
+  assert.equal(attrMatches[1], "0 \\le R(s, a, s') \\le R_{\\max}");
+  assert.ok(attrMatches[2].includes("P(s' \\mid s, a) V_k(s')"));
+
+  // PDF MathML export also renders prime expressions cleanly without KaTeX failure
+  const pdfHtml = renderLatexForPdf(storedHtml);
+  assert.ok(pdfHtml.includes("<math"));
+  assert.ok(!pdfHtml.includes("&#039;"));
+});
+
+
 
 

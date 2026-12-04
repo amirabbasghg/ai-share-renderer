@@ -3,6 +3,15 @@ import { escapeAttribute, escapeHtml } from "../utils/escape.js";
 export const MATHJAX_SCRIPT_URL =
   "https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js";
 
+function unescapeHtmlAttribute(value) {
+  return String(value || "")
+    .replace(/&#0*39;|&#x0*27;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&");
+}
+
 const TAG_REGEX_CACHE = new Map();
 
 function getTagRegex(tagName) {
@@ -127,14 +136,16 @@ export function renderMathBlocksForOffline(contentHtml) {
 
     let latex;
     try {
-      latex = decodeURIComponent(encodedLatex);
+      latex = decodeURIComponent(unescapeHtmlAttribute(encodedLatex));
     } catch {
       output += html.slice(match.index, closeInfo.outerEnd);
       continue;
     }
 
     const isDisplay = mathKind.toLowerCase() === "display" || tag === "div";
-    const safeEncoded = escapeAttribute(encodeURIComponent(latex));
+    const safeEncoded = escapeAttribute(
+      encodeURIComponent(latex).replace(/'/g, "%27")
+    );
 
     // Keep lightweight pre-rendered fallback inside the container so the file
     // stays readable even with zero internet, while MathJax upgrades it to full

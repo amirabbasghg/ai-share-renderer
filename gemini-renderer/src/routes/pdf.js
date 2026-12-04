@@ -5,6 +5,15 @@ import {
 } from "../utils/browser.js";
 
 
+function unescapeHtmlAttribute(value) {
+  return String(value || "")
+    .replace(/&#0*39;|&#x0*27;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&");
+}
+
 const TAG_REGEX_CACHE = new Map();
 
 function getTagRegex(tagName) {
@@ -76,7 +85,7 @@ export function renderLatexForPdf(html, options = {}) {
 
     let latex;
     try {
-      latex = decodeURIComponent(encodedLatex);
+      latex = decodeURIComponent(unescapeHtmlAttribute(encodedLatex));
     } catch {
       output += full;
       continue;
