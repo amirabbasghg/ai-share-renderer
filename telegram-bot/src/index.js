@@ -1327,7 +1327,7 @@ async function sendOfflineHtml(chatId, fileName, htmlBytes, env) {
   );
   form.append(
     "caption",
-    "🌐 فایل HTML آفلاین — بدون نیاز به اینترنت در هر مرورگری با نمایش کامل فرمول‌های ریاضی، کدها و تغییر تم روشن/تیره باز می‌شود."
+    "🌐 فایل HTML — در هر مرورگری باز می‌شود؛ نمایش کامل فرمول‌های ریاضی با کتابخانه MathJax (همراه با نمایش آفلاین)، کپی کد و تغییر تم روشن/تیره."
   );
 
   const response = await fetch(

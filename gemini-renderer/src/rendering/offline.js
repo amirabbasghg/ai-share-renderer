@@ -1,5 +1,7 @@
-import { renderMathForOffline } from "./math.js";
 import { escapeAttribute, escapeHtml } from "../utils/escape.js";
+
+export const MATHJAX_SCRIPT_URL =
+  "https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js";
 
 const TAG_REGEX_CACHE = new Map();
 
@@ -101,27 +103,14 @@ function extractMainContent(html) {
     .trim();
 }
 
-const DEFAULT_OFFLINE_KATEX_BUDGET_MS = 5;
-
-export function renderMathBlocksForOffline(contentHtml, options = {}) {
+export function renderMathBlocksForOffline(contentHtml) {
   const html = String(contentHtml || "");
   const openTagRe =
     /<(span|div)\b([^>]*\bclass="[^"]*\bmath-(inline|display)\b[^"]*"[^>]*\bdata-latex="([^"]*)"[^>]*)>/gi;
 
-  const budgetMs =
-    typeof options.maxKatexMs === "number"
-      ? options.maxKatexMs
-      : DEFAULT_OFFLINE_KATEX_BUDGET_MS;
-  const startTime =
-    typeof performance !== "undefined" && typeof performance.now === "function"
-      ? performance.now()
-      : Date.now();
-  const renderCache = new Map();
-
   let output = "";
   let cursor = 0;
   let match;
-  let budgetExceeded = false;
 
   while ((match = openTagRe.exec(html)) !== null) {
     const [, rawTag, , mathKind, encodedLatex] = match;
@@ -132,7 +121,7 @@ export function renderMathBlocksForOffline(contentHtml, options = {}) {
     }
 
     output += html.slice(cursor, match.index);
-    const full = html.slice(match.index, closeInfo.outerEnd);
+    const innerFallback = html.slice(openTagRe.lastIndex, closeInfo.innerEnd);
     cursor = closeInfo.outerEnd;
     openTagRe.lastIndex = closeInfo.outerEnd;
 
@@ -140,42 +129,20 @@ export function renderMathBlocksForOffline(contentHtml, options = {}) {
     try {
       latex = decodeURIComponent(encodedLatex);
     } catch {
-      output += full;
+      output += html.slice(match.index, closeInfo.outerEnd);
       continue;
     }
 
     const isDisplay = mathKind.toLowerCase() === "display" || tag === "div";
-    const cacheKey = `${isDisplay ? "D" : "I"}:${latex}`;
-    let renderedMath = renderCache.get(cacheKey);
-
-    if (renderedMath === undefined) {
-      if (!budgetExceeded && budgetMs > 0) {
-        const now =
-          typeof performance !== "undefined" && typeof performance.now === "function"
-            ? performance.now()
-            : Date.now();
-        if (now - startTime >= budgetMs) {
-          budgetExceeded = true;
-        }
-      }
-
-      if (budgetExceeded) {
-        // Keep clean lightweight fallback already present inside the wrapper
-        // and preserve the rest of the document without extra regex scanning.
-        output += full;
-        break;
-      }
-
-      renderedMath = renderMathForOffline(latex, isDisplay).html;
-      renderCache.set(cacheKey, renderedMath);
-    }
-
     const safeEncoded = escapeAttribute(encodeURIComponent(latex));
 
+    // Keep lightweight pre-rendered fallback inside the container so the file
+    // stays readable even with zero internet, while MathJax upgrades it to full
+    // vector SVG typesetting in the browser with 0ms Worker CPU cost.
     if (isDisplay) {
-      output += `<div class="math-display" dir="ltr" data-latex="${safeEncoded}" role="button" tabindex="0" title="Tap to copy LaTeX" aria-label="Copy LaTeX equation">${renderedMath}</div>`;
+      output += `<div class="math-display" dir="ltr" data-latex="${safeEncoded}" role="button" tabindex="0" title="Tap to copy LaTeX" aria-label="Copy LaTeX equation">${innerFallback}</div>`;
     } else {
-      output += `<span class="math-inline" dir="ltr" data-latex="${safeEncoded}" role="button" tabindex="0" title="Tap to copy LaTeX" aria-label="Copy LaTeX expression">${renderedMath}</span>`;
+      output += `<span class="math-inline" dir="ltr" data-latex="${safeEncoded}" role="button" tabindex="0" title="Tap to copy LaTeX" aria-label="Copy LaTeX expression">${innerFallback}</span>`;
     }
   }
 
@@ -704,7 +671,7 @@ const OFFLINE_STYLES = `
     }
 
     /* =========================================
-     * Offline KaTeX / MathML Styling (Zero External Fonts)
+     * MathJax SVG & Fallback Math Styling
      * ========================================= */
 
     .math-display {
@@ -755,6 +722,33 @@ const OFFLINE_STYLES = `
       box-shadow: 0 0 0 2px var(--link-color);
     }
 
+    mjx-container,
+    mjx-container[jax="SVG"],
+    .MathJax {
+      direction: ltr !important;
+      unicode-bidi: isolate;
+      color: var(--text-color);
+    }
+
+    .math-display mjx-container[jax="SVG"][display="true"] {
+      display: inline-block !important;
+      margin: 0 !important;
+      min-width: max-content;
+      text-align: center;
+    }
+
+    .math-inline mjx-container[jax="SVG"] {
+      display: inline-block !important;
+      margin: 0 !important;
+      vertical-align: middle;
+    }
+
+    mjx-container[jax="SVG"] > svg {
+      color: var(--text-color);
+      max-width: none;
+      vertical-align: middle;
+    }
+
     .katex {
       direction: ltr;
       unicode-bidi: isolate;
@@ -779,30 +773,6 @@ const OFFLINE_STYLES = `
     .katex-display > .katex {
       display: inline-block;
       white-space: nowrap;
-    }
-
-    .katex math,
-    math {
-      direction: ltr;
-      unicode-bidi: isolate;
-      font-family:
-        "Cambria Math",
-        "STIX Two Math",
-        "Latin Modern Math",
-        "Noto Sans Math",
-        "DejaVu Math TeX Gyre",
-        "Apple Symbols",
-        math,
-        serif;
-      color: var(--text-color);
-    }
-
-    .math-display math {
-      font-size: 1.15em;
-    }
-
-    .math-inline math {
-      font-size: 1.04em;
     }
 
     .offline-media-note {
@@ -1026,6 +996,53 @@ const OFFLINE_SCRIPT = `
     });
   }
 
+  function hydrateMathJax() {
+    if (!window.MathJax || typeof window.MathJax.tex2svg !== "function") {
+      return;
+    }
+    var nodes = document.querySelectorAll("[data-latex]");
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.getAttribute("data-mathjax-hydrated") === "1") continue;
+      var encoded = el.getAttribute("data-latex");
+      if (!encoded) continue;
+      var rawLatex = encoded;
+      try {
+        rawLatex = decodeURIComponent(encoded);
+      } catch (e) {}
+      var isDisplay =
+        el.classList.contains("math-display") || el.tagName === "DIV";
+      try {
+        var renderedNode = window.MathJax.tex2svg(rawLatex, {
+          display: isDisplay
+        });
+        if (renderedNode) {
+          renderedNode.setAttribute("dir", "ltr");
+          el.innerHTML = "";
+          el.appendChild(renderedNode);
+          el.setAttribute("data-mathjax-hydrated", "1");
+        }
+      } catch (e) {
+        // Keep lightweight pre-rendered fallback when MathJax rejects an expression
+      }
+    }
+    if (
+      window.MathJax.startup &&
+      window.MathJax.startup.document &&
+      typeof window.MathJax.startup.document.updateDocument === "function"
+    ) {
+      try {
+        window.MathJax.startup.document.updateDocument();
+      } catch (e) {}
+    }
+  }
+
+  window.__hydrateMathJax = hydrateMathJax;
+
+  if (window.MathJax && typeof window.MathJax.tex2svg === "function") {
+    hydrateMathJax();
+  }
+
   document.addEventListener("click", function (event) {
     var copyBtn = event.target.closest && event.target.closest(".code-copy-btn");
     if (copyBtn) {
@@ -1049,18 +1066,44 @@ const OFFLINE_SCRIPT = `
 })();
 `;
 
+const MATHJAX_CONFIG_SCRIPT = `
+window.MathJax = {
+  tex: {
+    inlineMath: [["$", "$"], ["\\\\(", "\\\\)"]],
+    displayMath: [["$$", "$$"], ["\\\\[", "\\\\]"]],
+    processEscapes: true,
+    processEnvironments: true
+  },
+  svg: {
+    fontCache: "local"
+  },
+  options: {
+    skipHtmlTags: ["script", "noscript", "style", "textarea", "pre", "code"]
+  },
+  startup: {
+    typeset: false,
+    ready: function () {
+      window.MathJax.startup.defaultReady();
+      if (typeof window.__hydrateMathJax === "function") {
+        window.__hydrateMathJax();
+      }
+    }
+  }
+};
+`;
+
 export function buildOfflineHtml(storedHtml) {
   const rawTitle = extractTitleFromHtml(storedHtml) || "Saved Conversation";
   const safeTitle = escapeHtml(rawTitle);
   const sourceLink = extractSourceLink(storedHtml);
   const rawMain = extractMainContent(storedHtml);
 
-  const mathRendered = renderMathBlocksForOffline(rawMain);
-  const offlineBody = ensureOfflineCodeAndTableMarkup(mathRendered);
+  const mathPrepared = renderMathBlocksForOffline(rawMain);
+  const offlineBody = ensureOfflineCodeAndTableMarkup(mathPrepared);
 
   const sourceMetaHtml = sourceLink
-    ? `<a href="${escapeAttribute(sourceLink.href)}" rel="nofollow noopener noreferrer">${escapeHtml(sourceLink.label)}</a><span aria-hidden="true">·</span><span>نسخه آفلاین</span>`
-    : `<span>نسخه آفلاین</span>`;
+    ? `<a href="${escapeAttribute(sourceLink.href)}" rel="nofollow noopener noreferrer">${escapeHtml(sourceLink.label)}</a><span aria-hidden="true">·</span><span>رندر ریاضی با MathJax</span>`
+    : `<span>رندر ریاضی با MathJax</span>`;
 
   return `<!DOCTYPE html>
 <html lang="fa" dir="rtl">
@@ -1069,6 +1112,8 @@ export function buildOfflineHtml(storedHtml) {
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>${safeTitle}</title>
   <style>${OFFLINE_STYLES}</style>
+  <script>${MATHJAX_CONFIG_SCRIPT}</script>
+  <script id="MathJax-script" async src="${MATHJAX_SCRIPT_URL}"></script>
 </head>
 <body>
 <article>

@@ -969,8 +969,9 @@ test("GET /html/:id, GET /chat/:id?format=offline, and POST /render?format=offli
     assert.ok(disposition.includes(".html"));
     const html = await res.text();
     assert.ok(!/<link\b/i.test(html));
-    assert.ok(!/<script\b[^>]*\bsrc=/i.test(html));
-    assert.ok(html.includes("<math"));
+    assert.ok(html.includes("mathjax@3/es5/tex-svg.js"));
+    assert.ok(html.includes("window.MathJax"));
+    assert.ok(html.includes("hydrateMathJax"));
     assert.ok(html.includes('id="theme-toggle"'));
     assert.ok(html.includes('class="code-copy-btn"'));
 
@@ -1019,7 +1020,8 @@ test("GET /html/:id, GET /chat/:id?format=offline, and POST /render?format=offli
       )
     );
     const directHtml = await directOfflineRes.text();
-    assert.ok(directHtml.includes("<math"));
+    assert.ok(directHtml.includes("mathjax@3/es5/tex-svg.js"));
+    assert.ok(directHtml.includes("data-latex="));
     assert.ok(!directHtml.includes("telegram.org"));
   } finally {
     await app.close();
@@ -1092,9 +1094,9 @@ test("Telegram bot handles html:<id> callback by fetching /html/<id> and sending
     assert.ok(docCall, "Expected sendDocument call for offline HTML");
     assert.equal(docCall.chatId, "2002");
     assert.ok(docCall.fileName.endsWith(".html"));
-    assert.ok(docCall.caption.includes("آفلاین"));
+    assert.ok(docCall.caption.includes("MathJax"));
     assert.ok(docCall.caption.includes("مرورگر"));
-    assert.ok(docCall.docText.includes("<math"));
+    assert.ok(docCall.docText.includes("mathjax@3/es5/tex-svg.js"));
     assert.ok(docCall.docText.includes('id="theme-toggle"'));
     assert.ok(!docCall.docText.includes("telegram.org"));
     assert.ok(!/<link\b/i.test(docCall.docText));

@@ -162,8 +162,10 @@ test("renderLatexForPdf cleanly replaces nested KaTeX SSR spans/divs with MathML
   assert.ok(!pdfHtml.includes('class="math-display"'));
 });
 
-test("buildOfflineHtml produces a 100% self-contained offline HTML document with zero external dependencies, KaTeX MathML, theme toggle, and copy UX", async () => {
-  const { buildOfflineHtml } = await import("../src/rendering/offline.js");
+test("buildOfflineHtml produces a standalone HTML document using MathJax 3 SVG with theme toggle, copy UX, and lightweight offline fallback", async () => {
+  const { buildOfflineHtml, MATHJAX_SCRIPT_URL } = await import(
+    "../src/rendering/offline.js"
+  );
   const { buildOfflineContentDisposition } = await import("../src/routes/html.js");
 
   const storedHtml = renderConversationHtml({
@@ -195,20 +197,21 @@ test("buildOfflineHtml produces a 100% self-contained offline HTML document with
 
   const offlineHtml = buildOfflineHtml(storedHtml);
 
-  // Zero external network assets (no <link>, no <script src>, no CDN URLs, no relative fonts/*.woff2)
+  // Uses MathJax 3 SVG and does not load Telegram SDK, Google Fonts, or KaTeX assets
+  assert.ok(offlineHtml.includes(MATHJAX_SCRIPT_URL));
+  assert.ok(offlineHtml.includes("window.MathJax"));
+  assert.ok(offlineHtml.includes("hydrateMathJax"));
+  assert.ok(offlineHtml.includes("tex2svg"));
   assert.ok(!/<link\b/i.test(offlineHtml));
-  assert.ok(!/<script\b[^>]*\bsrc=/i.test(offlineHtml));
   assert.ok(!offlineHtml.includes("fonts.googleapis.com"));
-  assert.ok(!offlineHtml.includes("cdn.jsdelivr.net"));
+  assert.ok(!offlineHtml.includes("katex.min"));
   assert.ok(!offlineHtml.includes("telegram.org"));
   assert.ok(!offlineHtml.includes("fonts/KaTeX_"));
 
-  // Single inline <style> and single inline <script>
+  // Single inline <style>
   assert.equal((offlineHtml.match(/<style>/g) || []).length, 1);
-  assert.equal((offlineHtml.match(/<script>/g) || []).length, 1);
 
-  // Server-side KaTeX MathML output with preserved data-latex & LTR isolation
-  assert.ok(offlineHtml.includes("<math"));
+  // Preserves data-latex, LTR isolation, RTL prose, and readable offline fallback
   assert.ok(offlineHtml.includes('dir="ltr"'));
   assert.ok(offlineHtml.includes('dir="auto"'));
   assert.ok(
@@ -220,7 +223,7 @@ test("buildOfflineHtml produces a 100% self-contained offline HTML document with
     )
   );
 
-  // Offline interactive controls: theme toggle, LaTeX copy, code copy
+  // Interactive controls: theme toggle, LaTeX copy, code copy
   assert.ok(offlineHtml.includes('id="theme-toggle"'));
   assert.ok(offlineHtml.includes('class="code-copy-btn"'));
   assert.ok(offlineHtml.includes('"LaTeX copied"'));
@@ -237,8 +240,8 @@ test("buildOfflineHtml produces a 100% self-contained offline HTML document with
   assert.ok(!disposition.includes("/"));
 });
 
-test("renderConversationHtml uses client-side KaTeX hydration and renders math-heavy linear algebra conversations rapidly", async () => {
-  const { renderMathBlocksForOffline } = await import("../src/rendering/offline.js");
+test("renderConversationHtml keeps Mini App on KaTeX while MathJax HTML export handles 180+ equations rapidly", async () => {
+  const { buildOfflineHtml } = await import("../src/rendering/offline.js");
 
   const blocks = [];
   for (let i = 0; i < 60; i++) {
@@ -256,22 +259,24 @@ test("renderConversationHtml uses client-side KaTeX hydration and renders math-h
   });
   const elapsedMs = performance.now() - start;
 
-  // Client-side KaTeX script & hydration hook included (avoids CF Workers Error 1102)
+  // Mini App stays untouched on KaTeX (no MathJax)
   assert.ok(html.includes("/dist/katex.min.js"));
   assert.ok(html.includes("hydrateKatexMath"));
-  assert.ok(html.includes('data-katex-hydrated'));
+  assert.ok(!html.includes("mathjax"));
 
   // All 180 math expressions preserved with data-latex and lightweight SSR fallback
   const dataLatexMatches = html.match(/data-latex="/g) || [];
   assert.equal(dataLatexMatches.length, 180);
-
-  // Should run in a small fraction of a second even cold (vs 600ms+ before fix)
   assert.ok(elapsedMs < 150, `Expected fast math rendering, took ${elapsedMs.toFixed(1)}ms`);
 
-  // Offline renderer respects maxKatexMs budget gracefully without throwing or losing equations
-  const offlineBudgeted = renderMathBlocksForOffline(html, { maxKatexMs: 1 });
-  const offlineLatexMatches = offlineBudgeted.match(/data-latex="/g) || [];
+  // MathJax HTML export runs with zero server-side KaTeX CPU cost
+  const offStart = performance.now();
+  const offlineHtml = buildOfflineHtml(html);
+  const offElapsedMs = performance.now() - offStart;
+  const offlineLatexMatches = offlineHtml.match(/data-latex="/g) || [];
   assert.equal(offlineLatexMatches.length, 180);
+  assert.ok(offlineHtml.includes("mathjax@3/es5/tex-svg.js"));
+  assert.ok(offElapsedMs < 50, `Expected ultra-fast MathJax HTML export, took ${offElapsedMs.toFixed(1)}ms`);
 });
 
 
