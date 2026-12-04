@@ -771,4 +771,185 @@ test("Telegram bot video workflow uses waitUntil, US Vercel proxy, automatic fre
   }
 });
 
+test("GET /chat/demo and POST /render expose Telegram Mini App CSP headers and webAppUrl", async () => {
+  const app = await startTestServer({ renderToken: "miniapp-secret" });
+  try {
+    const chatRes = await fetch(`${app.baseUrl}/chat/demo`);
+    assert.equal(chatRes.status, 200);
+    const csp = chatRes.headers.get("content-security-policy") || "";
+    assert.ok(csp.includes("https://telegram.org"));
+    assert.ok(csp.includes("https://cdn.jsdelivr.net"));
+    const html = await chatRes.text();
+    assert.ok(html.includes("https://telegram.org/js/telegram-web-app.js"));
+    assert.ok(html.includes('class="katex" dir="ltr"'));
+    assert.ok(html.includes('class="table-wrap"'));
+    assert.ok(html.includes('class="code-copy-btn"'));
+
+    const renderRes = await fetch(`${app.baseUrl}/render`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer miniapp-secret",
+      },
+      body: JSON.stringify({
+        title: "تست مینی‌اپ",
+        turns: [{ role: "model", text: "فرمول \\(x^2 + 1 = 0\\)" }],
+      }),
+    });
+    assert.equal(renderRes.status, 200);
+    const json = await renderRes.json();
+    assert.equal(json.webAppUrl, json.chatUrl);
+
+    const renderHtmlRes = await fetch(`${app.baseUrl}/render?format=html`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer miniapp-secret",
+      },
+      body: JSON.stringify({
+        title: "تست HTML مستقیم",
+        turns: [{ role: "model", text: "$$a^2 + b^2 = c^2$$" }],
+      }),
+    });
+    assert.equal(renderHtmlRes.status, 200);
+    assert.ok(
+      (renderHtmlRes.headers.get("content-security-policy") || "").includes(
+        "https://telegram.org"
+      )
+    );
+    const directHtml = await renderHtmlRes.text();
+    assert.ok(directHtml.includes("https://telegram.org/js/telegram-web-app.js"));
+  } finally {
+    await app.close();
+  }
+});
+
+test("Telegram bot attaches Mini App web_app button in private chats and falls back to url button in groups/channels", async () => {
+  const { default: botWorker, buildInteractiveViewButton } = await import(
+    "./telegram-bot/src/index.js"
+  );
+
+  const sampleUrl = "https://gemini-renderer.hsynysydamyrbas.workers.dev/chat/abcd1234";
+  assert.deepEqual(buildInteractiveViewButton(sampleUrl, "private"), {
+    text: "📖 مشاهده تعاملی (Mini App)",
+    web_app: { url: sampleUrl },
+  });
+  for (const nonPrivateType of ["group", "supergroup", "channel", undefined]) {
+    const btn = buildInteractiveViewButton(sampleUrl, nonPrivateType);
+    assert.deepEqual(btn, {
+      text: "📖 مشاهده در مرورگر",
+      url: sampleUrl,
+    });
+    assert.equal("web_app" in btn, false);
+  }
+
+  const telegramCalls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const urlStr = String(url);
+    if (urlStr.startsWith("https://api.telegram.org/botTEST_MINIAPP_TOKEN/")) {
+      const method = urlStr.split("/").pop();
+      const body =
+        init?.body && typeof init.body === "string" ? JSON.parse(init.body) : null;
+      telegramCalls.push({ method, body });
+      return Response.json({ ok: true, result: { message_id: 42 } });
+    }
+    return originalFetch(url, init);
+  };
+
+  try {
+    const fakeEnv = {
+      BOT_TOKEN: "TEST_MINIAPP_TOKEN",
+      GEMINI_RENDERER: {
+        async fetch() {
+          return Response.json({
+            success: true,
+            platform: "gemini",
+            title: "تست دکمه مینی‌اپ",
+            chatId: "mini1234app5678",
+            chatUrl:
+              "https://gemini-renderer.hsynysydamyrbas.workers.dev/chat/mini1234app5678",
+          });
+        },
+      },
+    };
+
+    // 1. Private chat AI share -> web_app Mini App button
+    await botWorker.fetch(
+      new Request("https://bot.example.com/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: {
+            chat: { id: 1001, type: "private" },
+            text: "https://gemini.google.com/share/abc12345",
+          },
+        }),
+      }),
+      fakeEnv
+    );
+
+    const privateEdit = telegramCalls.find((c) => c.method === "editMessageText");
+    const privateMiniBtn =
+      privateEdit.body.reply_markup.inline_keyboard[1][0];
+    assert.deepEqual(privateMiniBtn, {
+      text: "📖 مشاهده تعاملی (Mini App)",
+      web_app: {
+        url: "https://gemini-renderer.hsynysydamyrbas.workers.dev/chat/mini1234app5678",
+      },
+    });
+
+    // 2. Supergroup chat AI share -> browser url fallback button (no web_app)
+    telegramCalls.length = 0;
+    await botWorker.fetch(
+      new Request("https://bot.example.com/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: {
+            chat: { id: -100999, type: "supergroup" },
+            text: "https://gemini.google.com/share/abc12345",
+          },
+        }),
+      }),
+      fakeEnv
+    );
+
+    const groupEdit = telegramCalls.find((c) => c.method === "editMessageText");
+    const groupBtn = groupEdit.body.reply_markup.inline_keyboard[1][0];
+    assert.deepEqual(groupBtn, {
+      text: "📖 مشاهده در مرورگر",
+      url: "https://gemini-renderer.hsynysydamyrbas.workers.dev/chat/mini1234app5678",
+    });
+    assert.equal("web_app" in groupBtn, false);
+
+    // 3. Instant View callback preserves appropriate button per chat type
+    telegramCalls.length = 0;
+    await botWorker.fetch(
+      new Request("https://bot.example.com/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          callback_query: {
+            id: "cb-private",
+            data: "iv:mini1234app5678",
+            message: { chat: { id: 1001, type: "private" }, message_id: 42 },
+          },
+        }),
+      }),
+      fakeEnv
+    );
+    const ivEdit = telegramCalls.find((c) => c.method === "editMessageText");
+    assert.deepEqual(ivEdit.body.reply_markup.inline_keyboard[0][0], {
+      text: "📖 مشاهده تعاملی (Mini App)",
+      web_app: {
+        url: "https://gemini-renderer.hsynysydamyrbas.workers.dev/chat/mini1234app5678",
+      },
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
 

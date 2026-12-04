@@ -106,11 +106,12 @@ export default {
 
 async function handleMessage(message, env) {
   const chatId = message.chat.id;
+  const chatType = message.chat?.type;
 
   // ۱. بررسی پیام‌های ویدیویی یا صوتی
   const media = extractMediaInfo(message);
   if (media) {
-    await handleMediaMessage(media, message.caption, chatId, env);
+    await handleMediaMessage(media, message.caption, chatId, chatType, env);
     return;
   }
 
@@ -131,7 +132,7 @@ async function handleMessage(message, env) {
       [
         "🤖 <b>AI Share Renderer Bot</b>",
         "",
-        "۱) <b>تبدیل لینک اشتراک‌گذاری Gemini و ChatGPT به Instant View و PDF:</b>",
+        "۱) <b>تبدیل لینک اشتراک‌گذاری Gemini و ChatGPT به Instant View، Mini App و PDF:</b>",
         "• <code>https://chatgpt.com/share/...</code> / <code>/s/...</code>",
         "• <code>https://gemini.google.com/share/...</code>",
         "• <code>https://share.gemini.google/...</code>",
@@ -140,7 +141,7 @@ async function handleMessage(message, env) {
         "۲) <b>ارسال مستقیم ویدیو یا فایل صوتی به Gemini (تا ۲۰ مگابایت):</b>",
         `• بدون کپشن: با پرامپت پیش‌فرض اجرا می‌شود:\n  <code>${escapeHtml(activeDefaultPrompt)}</code>`,
         "• با کپشن دلخواه: دقیقاً همان متن کپشن به‌عنوان پرامپت به Gemini ارسال می‌شود.",
-        "• خروجی به‌صورت لینک <b>Instant View</b>، لینک <b>Source</b> و دکمه <b>PDF</b> تحویل داده می‌شود.",
+        "• خروجی به‌صورت لینک <b>Instant View</b>، نمایش تعاملی <b>Mini App</b>، لینک <b>Source</b> و دکمه <b>PDF</b> تحویل داده می‌شود.",
       ].join("\n"),
       env
     );
@@ -150,7 +151,7 @@ async function handleMessage(message, env) {
   // ۲. بررسی لینک‌های اشتراک‌گذاری Gemini و ChatGPT (حتی اگر همراه متن ارسال شوند)
   const shareUrl = extractAiShareUrl(text);
   if (shareUrl) {
-    await handleAiShare(shareUrl, chatId, env);
+    await handleAiShare(shareUrl, chatId, chatType, env);
     return;
   }
 
@@ -214,7 +215,7 @@ function rendererFetch(url, init, env) {
   return fetch(url, init);
 }
 
-async function handleAiShare(shareUrl, chatId, env) {
+async function handleAiShare(shareUrl, chatId, chatType, env) {
   const isChatGpt =
     shareUrl.includes("chatgpt.com/") || shareUrl.includes("chat.openai.com/");
   const platformLabel = isChatGpt ? "ChatGPT" : "Gemini";
@@ -229,6 +230,7 @@ async function handleAiShare(shareUrl, chatId, env) {
   try {
     const result = await extractAiChat(shareUrl, env);
     const rendererChatId = extractRendererChatId(result.chatUrl);
+    const publicChatUrl = `${GEMINI_RENDERER}/chat/${rendererChatId}`;
 
     const detectedLabel =
       result.platform === "chatgpt" ? "🤖 ChatGPT" : "🤖 Gemini";
@@ -255,6 +257,7 @@ async function handleAiShare(shareUrl, chatId, env) {
                 callback_data: `iv:${rendererChatId}`,
               },
             ],
+            [buildInteractiveViewButton(publicChatUrl, chatType)],
           ],
         },
       },
@@ -480,7 +483,7 @@ function sleep(ms, env) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function handleMediaMessage(media, caption, chatId, env) {
+async function handleMediaMessage(media, caption, chatId, chatType, env) {
   if (media.fileSize > MAX_TG_BYTES) {
     await sendMessage(
       chatId,
@@ -638,6 +641,7 @@ async function handleMediaMessage(media, caption, chatId, env) {
                 callback_data: `pdf:${rendererChatId}`,
               },
             ],
+            [buildInteractiveViewButton(publicChatUrl, chatType)],
           ],
         },
       },
@@ -1011,25 +1015,40 @@ function buildInstantViewUrl(url, rhash) {
   );
 }
 
+export function buildInteractiveViewButton(url, chatType) {
+  if (chatType === "private") {
+    return {
+      text: "📖 مشاهده تعاملی (Mini App)",
+      web_app: { url },
+    };
+  }
+
+  return {
+    text: "📖 مشاهده در مرورگر",
+    url,
+  };
+}
+
 async function handleCallbackQuery(callbackQuery, env) {
   const callbackId = callbackQuery.id;
   const chatId = callbackQuery.message.chat.id;
+  const chatType = callbackQuery.message.chat?.type;
   const messageId = callbackQuery.message.message_id;
   const data = callbackQuery.data || "";
 
   await answerCallbackQuery(callbackId, env);
 
   if (data.startsWith("iv:")) {
-    await handleInstantViewCallback(data, chatId, messageId, env);
+    await handleInstantViewCallback(data, chatId, chatType, messageId, env);
     return;
   }
 
   if (data.startsWith("pdf:")) {
-    await handlePdfCallback(data, chatId, messageId, env);
+    await handlePdfCallback(data, chatId, chatType, messageId, env);
   }
 }
 
-async function handleInstantViewCallback(data, chatId, messageId, env) {
+async function handleInstantViewCallback(data, chatId, chatType, messageId, env) {
   const rendererChatId = data.slice(3).trim();
   if (!CHAT_ID_RE.test(rendererChatId)) {
     await safeEditMessage(chatId, messageId, "❌ شناسه مکالمه نامعتبر است.", env);
@@ -1043,11 +1062,14 @@ async function handleInstantViewCallback(data, chatId, messageId, env) {
     chatId,
     messageId,
     `⚡ <a href="${escapeAttr(ivUrl)}">Instant View</a> | 🔗 <a href="${escapeAttr(publicChatUrl)}">Source</a>`,
-    env
+    env,
+    {
+      inline_keyboard: [[buildInteractiveViewButton(publicChatUrl, chatType)]],
+    }
   );
 }
 
-async function handlePdfCallback(data, chatId, messageId, env) {
+async function handlePdfCallback(data, chatId, chatType, messageId, env) {
   const rendererChatId = data.slice(4).trim();
   if (!CHAT_ID_RE.test(rendererChatId)) {
     await safeEditMessage(chatId, messageId, "❌ شناسه مکالمه نامعتبر است.", env);
@@ -1066,7 +1088,10 @@ async function handlePdfCallback(data, chatId, messageId, env) {
       chatId,
       messageId,
       `✅ فایل PDF آماده و ارسال شد.\n🔗 <a href="${escapeAttr(publicChatUrl)}">Source</a>`,
-      env
+      env,
+      {
+        inline_keyboard: [[buildInteractiveViewButton(publicChatUrl, chatType)]],
+      }
     );
   } catch (error) {
     console.error("PDF error:", error);
@@ -1194,7 +1219,7 @@ async function answerCallbackQuery(callbackId, env) {
   );
 }
 
-async function safeEditMessage(chatId, messageId, text, env) {
+async function safeEditMessage(chatId, messageId, text, env, replyMarkup = null) {
   try {
     await telegramRequest(
       "editMessageText",
@@ -1204,6 +1229,7 @@ async function safeEditMessage(chatId, messageId, text, env) {
         text,
         parse_mode: "HTML",
         disable_web_page_preview: false,
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
       },
       env
     );

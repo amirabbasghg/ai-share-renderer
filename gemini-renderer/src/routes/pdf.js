@@ -5,73 +5,79 @@ import {
 } from "../utils/browser.js";
 
 
-export function renderLatexForPdf(
-  html
-) {
-  return html.replace(
-    /<(span|div)([^>]*class="math-(?:inline|display)"[^>]*)data-latex="([^"]*)"([^>]*)>([\s\S]*?)<\/\1>/gi,
-    (
-      full,
-      tag,
-      before,
-      encodedLatex,
-      after,
-      fallback
-    ) => {
+function findClosingTagIndex(html, tagName, searchStart) {
+  const tokenRe = new RegExp(`<(\\/)?${tagName}\\b[^>]*>`, "gi");
+  tokenRe.lastIndex = searchStart;
+  let depth = 1;
+  let match;
 
-      let latex;
-
-      try {
-        latex =
-          decodeURIComponent(
-            encodedLatex
-          );
-      } catch {
-        return full;
+  while ((match = tokenRe.exec(html)) !== null) {
+    if (match[1]) {
+      depth -= 1;
+      if (depth === 0) {
+        return {
+          innerEnd: match.index,
+          outerEnd: tokenRe.lastIndex,
+        };
       }
+    } else if (!match[0].endsWith("/>")) {
+      depth += 1;
+    }
+  }
 
+  return null;
+}
 
-      const isInline =
-        tag === "span";
+export function renderLatexForPdf(html) {
+  const openTagRe =
+    /<(span|div)\b([^>]*\bclass="[^"]*\bmath-(?:inline|display)\b[^"]*"[^>]*\bdata-latex="([^"]*)"[^>]*)>/gi;
 
+  let output = "";
+  let cursor = 0;
+  let match;
 
-      try {
-        /*
-         * اگر KaTeX خطا بدهد، به fallback
-         * خودمان برمی‌گردیم و اجازه نمی‌دهیم
-         * KaTeX خروجی قرمز تولید کند.
-         */
+  while ((match = openTagRe.exec(html)) !== null) {
+    const [openTag, rawTag, , encodedLatex] = match;
+    const tag = rawTag.toLowerCase();
+    const closeInfo = findClosingTagIndex(html, tag, openTagRe.lastIndex);
+    if (!closeInfo) {
+      continue;
+    }
 
-        const mathml =
-          katex.renderToString(
-            latex,
-            {
-              throwOnError:
-                true,
+    output += html.slice(cursor, match.index);
+    const full = html.slice(match.index, closeInfo.outerEnd);
+    const fallback = html.slice(openTagRe.lastIndex, closeInfo.innerEnd);
+    cursor = closeInfo.outerEnd;
+    openTagRe.lastIndex = closeInfo.outerEnd;
 
-              strict:
-                false,
+    let latex;
+    try {
+      latex = decodeURIComponent(encodedLatex);
+    } catch {
+      output += full;
+      continue;
+    }
 
-              output:
-                "mathml",
+    const isInline = tag === "span";
 
-              displayMode:
-                !isInline,
-            }
-          );
+    try {
+      /*
+       * اگر KaTeX خطا بدهد، به fallback
+       * خودمان برمی‌گردیم و اجازه نمی‌دهیم
+       * KaTeX خروجی قرمز تولید کند.
+       */
+      const mathml = katex.renderToString(latex, {
+        throwOnError: true,
+        strict: false,
+        output: "mathml",
+        displayMode: !isInline,
+      });
 
-
-        /*
-         * Inline:
-         *
-         * نباید وسط جمله به خط بعد
-         * منتقل شود یا چند خطی شود.
-         */
-
-        if (isInline) {
-          return `
+      if (isInline) {
+        output += `
 <span
   class="pdf-math-inline"
+  dir="ltr"
   style="
     display: inline-block;
     white-space: nowrap;
@@ -81,19 +87,11 @@ export function renderLatexForPdf(
   ${mathml}
 </span>
 `;
-        }
-
-
-        /*
-         * Display math:
-         *
-         * همچنان به صورت یک بلوک
-         * جدا نمایش داده شود.
-         */
-
-        return `
+      } else {
+        output += `
 <div
   class="pdf-math-display"
+  dir="ltr"
   style="
     display: block;
     text-align: center;
@@ -103,22 +101,13 @@ export function renderLatexForPdf(
   ${mathml}
 </div>
 `;
-
-      } catch {
-
-        /*
-         * اگر LaTeX توسط KaTeX پشتیبانی نشد،
-         * همان خروجی semantic renderer خودمان
-         * را نگه می‌داریم.
-         *
-         * مهم:
-         * اینجا دیگر خروجی قرمز KaTeX نداریم.
-         */
-
-        if (isInline) {
-          return `
+      }
+    } catch {
+      if (isInline) {
+        output += `
 <span
   class="pdf-math-inline"
+  dir="ltr"
   style="
     display: inline-block;
     white-space: nowrap;
@@ -128,12 +117,11 @@ export function renderLatexForPdf(
   ${fallback}
 </span>
 `;
-        }
-
-
-        return `
+      } else {
+        output += `
 <div
   class="pdf-math-display"
+  dir="ltr"
   style="
     display: block;
     text-align: center;
@@ -145,7 +133,10 @@ export function renderLatexForPdf(
 `;
       }
     }
-  );
+  }
+
+  output += html.slice(cursor);
+  return output;
 }
 
 

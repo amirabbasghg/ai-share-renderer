@@ -1,4 +1,7 @@
-import { renderConversationHtml } from "../rendering/conversation.js";
+import {
+  renderConversationHtml,
+  WEB_VIEW_CSP,
+} from "../rendering/conversation.js";
 
 function timingSafeStringEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string") {
@@ -129,11 +132,22 @@ export async function handleRender(request, url, env) {
   const chatUrl = `${url.origin}/chat/${chatId}`;
   const pdfUrl = `${url.origin}/pdf/${chatId}`;
 
+  if (url.searchParams.get("format") === "html") {
+    return new Response(html, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/html; charset=UTF-8",
+        "Content-Security-Policy": WEB_VIEW_CSP,
+      },
+    });
+  }
+
   return Response.json({
     success: true,
     platform,
     chatId,
     chatUrl,
+    webAppUrl: chatUrl,
     pdfUrl,
     title,
   });

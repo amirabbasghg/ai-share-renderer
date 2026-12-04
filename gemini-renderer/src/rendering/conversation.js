@@ -1,294 +1,229 @@
 import { renderMessage } from "./message.js";
+import { KATEX_VERSION } from "./math.js";
 import {
   escapeHtml,
   escapeAttribute,
 } from "../utils/escape.js";
 
+export const WEB_VIEW_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://telegram.org https://cdn.jsdelivr.net",
+  "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com",
+  "font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com data:",
+  "img-src 'self' https: data: blob:",
+  "media-src 'self' https: blob:",
+  "connect-src 'self' https://telegram.org",
+  "object-src 'none'",
+  "base-uri 'self'",
+].join("; ");
 
 export function renderConversationHtml(result) {
-  const title =
-    escapeHtml(result.title);
-
-  const sourceUrl =
-    escapeAttribute(result.sourceUrl);
-
-  const canonicalUrl =
-    escapeAttribute(result.canonicalUrl);
+  const title = escapeHtml(result.title);
+  const sourceUrl = escapeAttribute(result.sourceUrl);
+  const canonicalUrl = escapeAttribute(result.canonicalUrl);
 
   const platform =
-    result.platform === "chatgpt"
-      ? "chatgpt"
-      : "gemini";
+    result.platform === "chatgpt" ? "chatgpt" : "gemini";
 
   const sourceLabel =
     platform === "chatgpt"
       ? "ChatGPT shared conversation"
       : "Gemini shared conversation";
 
-  const messagesHtml =
-    result.messages
-      .map((message) =>
-        renderMessage(message, { platform })
-      )
-      .join("\n");
+  const messagesHtml = result.messages
+    .map((message) => renderMessage(message, { platform }))
+    .join("\n");
+
+  const katexCssUrl = `https://cdn.jsdelivr.net/npm/katex@${KATEX_VERSION}/dist/katex.min.css`;
 
   return `<!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
-
   <meta charset="UTF-8">
-
-  <meta
-    name="viewport"
-    content="width=device-width, initial-scale=1"
-  >
-
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>${title}</title>
+  <meta name="description" content="${escapeAttribute(createDescription(result))}">
+  <meta property="og:title" content="${title}">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="${canonicalUrl}">
 
-  <meta
-    name="description"
-    content="${escapeAttribute(
-      createDescription(result)
-    )}"
-  >
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
 
-  <meta
-    property="og:title"
-    content="${title}"
-  >
-
-  <meta
-    property="og:type"
-    content="article"
-  >
-
-  <meta
-    property="og:url"
-    content="${canonicalUrl}"
-  >
-
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link
-    rel="preconnect"
-    href="https://fonts.googleapis.com"
-  >
-
-  <link
-    rel="preconnect"
-    href="https://fonts.gstatic.com"
-    crossorigin
-  >
-
-  <link
-    href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Vazirmatn:wght@300;400;500;600;700;800&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Vazirmatn:wght@400;500;600;700&display=swap"
     rel="stylesheet"
   >
+  <link rel="stylesheet" href="${escapeAttribute(katexCssUrl)}" crossorigin="anonymous">
 
   <style>
+    :root {
+      color-scheme: light dark;
+      --bg-color: var(--tg-theme-bg-color, #ffffff);
+      --text-color: var(--tg-theme-text-color, #111827);
+      --secondary-bg: var(--tg-theme-secondary-bg-color, #f4f6f8);
+      --hint-color: var(--tg-theme-hint-color, #6b7280);
+      --link-color: var(--tg-theme-link-color, #2563eb);
+      --button-color: var(--tg-theme-button-color, var(--link-color));
+      --button-text-color: var(--tg-theme-button-text-color, #ffffff);
 
-    @import url('https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Vazirmatn:wght@300;400;500;600;700;800&display=swap');
+      --border-color: color-mix(in srgb, var(--text-color) 12%, transparent);
+      --border-subtle: color-mix(in srgb, var(--text-color) 8%, transparent);
+      --user-surface: color-mix(in srgb, var(--link-color) 8%, var(--secondary-bg));
+      --user-border: color-mix(in srgb, var(--link-color) 24%, transparent);
+      --assistant-surface: var(--secondary-bg);
+      --assistant-border: var(--border-color);
+      --code-bg: color-mix(in srgb, var(--text-color) 4%, var(--secondary-bg));
+      --code-header-bg: color-mix(in srgb, var(--text-color) 6%, var(--secondary-bg));
+      --inline-code-bg: color-mix(in srgb, var(--text-color) 8%, transparent);
+      --math-hover-bg: color-mix(in srgb, var(--link-color) 11%, transparent);
+      --toast-bg: color-mix(in srgb, var(--text-color) 92%, var(--bg-color));
+      --toast-text: var(--bg-color);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-tg-scheme="light"]) {
+        --bg-color: var(--tg-theme-bg-color, #17212b);
+        --text-color: var(--tg-theme-text-color, #f3f4f6);
+        --secondary-bg: var(--tg-theme-secondary-bg-color, #222e3a);
+        --hint-color: var(--tg-theme-hint-color, #9aa5b1);
+        --link-color: var(--tg-theme-link-color, #64b5f6);
+      }
+    }
+
+    :root[data-tg-scheme="dark"] {
+      --bg-color: var(--tg-theme-bg-color, #17212b);
+      --text-color: var(--tg-theme-text-color, #f3f4f6);
+      --secondary-bg: var(--tg-theme-secondary-bg-color, #222e3a);
+      --hint-color: var(--tg-theme-hint-color, #9aa5b1);
+      --link-color: var(--tg-theme-link-color, #64b5f6);
+    }
 
     * {
       box-sizing: border-box;
     }
 
     html {
-      background: #ffffff;
-
+      background: var(--bg-color);
+      color: var(--text-color);
+      max-width: 100%;
+      overflow-x: clip;
       -webkit-font-smoothing: antialiased;
-
       -moz-osx-font-smoothing: grayscale;
-
       text-rendering: optimizeLegibility;
     }
 
     body {
       margin: 0;
       padding: 0;
-
-      background: #ffffff;
-
-      color: #1f2937;
-
+      min-height: 100vh;
+      max-width: 100%;
+      overflow-x: clip;
+      background: var(--bg-color);
+      color: var(--text-color);
       font-family:
         "Vazirmatn",
         system-ui,
         -apple-system,
         BlinkMacSystemFont,
         "Segoe UI",
-        Roboto,
         sans-serif;
-
-      line-height: 1.6;
-
+      font-size: 15.5px;
+      line-height: 1.75;
       font-weight: 400;
     }
 
     article {
-      width: min(900px, 100%);
-
+      width: min(860px, 100%);
       margin: 0 auto;
-
       padding:
-        32px 20px 60px;
+        max(24px, env(safe-area-inset-top))
+        20px
+        max(72px, env(safe-area-inset-bottom));
     }
 
     header {
-      margin-bottom: 36px;
-
-      padding-bottom: 20px;
-
-      border-bottom:
-        1px solid #e5e7eb;
+      margin-bottom: 24px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border-color);
     }
 
     h1 {
-      margin:
-        0 0 10px;
-
-      font-size: 2rem;
-
-      line-height: 1.4;
+      margin: 0 0 8px;
+      font-size: clamp(1.35rem, 3.2vw, 1.85rem);
+      font-weight: 700;
+      line-height: 1.45;
+      text-wrap: balance;
+      color: var(--text-color);
     }
 
     .source {
-      font-size: 0.85rem;
-
-      color: #6b7280;
-
-      direction: ltr;
-
-      text-align: left;
-
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.84rem;
+      color: var(--hint-color);
       overflow-wrap: anywhere;
     }
 
+    .source a {
+      color: var(--link-color);
+      text-decoration: none;
+      direction: ltr;
+      unicode-bidi: isolate;
+    }
 
-    /*
-     * =========================================
-     * Conversation messages
-     * =========================================
-     */
+    .source a:hover {
+      text-decoration: underline;
+    }
+
+    /* =========================================
+     * Conversation Messages
+     * ========================================= */
 
     .message {
       position: relative;
-
-      margin: 20px 0;
-
+      margin: 18px 0;
       padding: 0;
-
-      overflow: visible;
+      max-width: 100%;
     }
 
     .message-label {
-      display: inline-flex;
-
+      display: flex;
       align-items: center;
-
-      margin-bottom: 0;
-
-      padding:
-        6px 13px;
-
-      border-radius: 999px;
-
+      gap: 6px;
+      margin-bottom: 6px;
+      padding: 0 4px;
       font-size: 0.82rem;
-
-      font-weight: 800;
-
+      font-weight: 600;
       line-height: 1.4;
-
-      position: relative;
-
-      z-index: 2;
-    }
-
-    .message-content {
-      margin-top: -1px;
-
-      padding:
-        16px 18px 14px;
-
-      border-radius: 14px;
-
-      overflow-wrap: anywhere;
-
-      line-height: 1.6;
-    }
-
-
-    /*
-     * =========================================
-     * USER
-     * =========================================
-     */
-
-    .message.user {
-      padding-right: 10px;
-
-      border-right:
-        5px solid #3b82f6;
+      color: var(--hint-color);
     }
 
     .message.user .message-label {
-      color: #ffffff;
+      color: var(--link-color);
+    }
 
-      background: #2563eb;
-
-      box-shadow:
-        0 2px 6px
-        rgba(37, 99, 235, 0.18);
+    .message-content {
+      padding: 16px 18px;
+      border-radius: 16px;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      line-height: 1.75;
     }
 
     .message.user .message-content {
-      background: #eff6ff;
-
-      border:
-        1px solid #bfdbfe;
-
-      border-radius:
-        0 14px 14px 14px;
-    }
-
-
-    /*
-     * =========================================
-     * GEMINI
-     * =========================================
-     */
-
-    .message.assistant {
-      padding-right: 10px;
-
-      border-right:
-        5px solid #16a34a;
-    }
-
-    .message.assistant .message-label {
-      color: #ffffff;
-
-      background: #16a34a;
-
-      box-shadow:
-        0 2px 6px
-        rgba(22, 163, 74, 0.18);
+      background: var(--user-surface);
+      border: 1px solid var(--user-border);
     }
 
     .message.assistant .message-content {
-      background: #f0fdf4;
-
-      border:
-        1px solid #bbf7d0;
-
-      border-radius:
-        0 14px 14px 14px;
+      background: var(--assistant-surface);
+      border: 1px solid var(--assistant-border);
     }
-
-
-    /*
-     * =========================================
-     * Content
-     * =========================================
-     */
 
     .message-content > :first-child {
       margin-top: 0;
@@ -301,133 +236,38 @@ export function renderConversationHtml(result) {
     h2,
     h3,
     h4 {
+      color: var(--text-color);
       line-height: 1.5;
-
-      margin-top: 1.5em;
+      margin: 1.35em 0 0.55em;
+      font-weight: 700;
     }
 
     p {
-      margin:
-        0 0 0.6em;
+      margin: 0 0 0.75em;
+      unicode-bidi: plaintext;
     }
 
     ul,
     ol {
-      padding-right: 1.7em;
+      padding-inline-start: 1.6em;
+      margin: 0.45em 0 0.8em;
+    }
 
-      margin-top: 0.4em;
-
-      margin-bottom: 0.6em;
+    li {
+      margin-bottom: 0.3em;
     }
 
     blockquote {
-      margin:
-        1em 0;
-
-      padding:
-        8px 16px;
-
-      border-right:
-        4px solid #d1d5db;
-
-      color: #4b5563;
-    }
-
-    code {
-      direction: ltr;
-
-      unicode-bidi: embed;
-
-      font-family:
-        "Fira Code",
-        "Cascadia Code",
-        Consolas,
-        Monaco,
-        monospace;
-
-      background: #f3f4f6;
-
-      padding:
-        2px 6px;
-
-      border-radius: 5px;
-
-      font-size: 0.9em;
-    }
-
-    pre {
-      direction: ltr;
-
-      text-align: left;
-
-      overflow-x: auto;
-
-      padding: 16px;
-
-      margin:
-        18px 0;
-
-      background: #f8fafc;
-
-      border:
-        1px solid #e2e8f0;
-
-      border-radius: 10px;
-
-      line-height: 1.6;
-    }
-
-    pre code {
-      background: transparent;
-
-      padding: 0;
-
-      border-radius: 0;
-
-      font-size: 0.88rem;
-
-      font-family:
-        "Fira Code",
-        "Cascadia Code",
-        Consolas,
-        Monaco,
-        monospace;
-    }
-
-    table {
-      width: 100%;
-
-      border-collapse: collapse;
-
-      margin: 20px 0;
-
-      overflow-x: auto;
-
-      display: block;
-    }
-
-    th,
-    td {
-      border:
-        1px solid #d1d5db;
-
-      padding:
-        8px 12px;
-
-      text-align: right;
-
-      vertical-align: top;
-    }
-
-    th {
-      background: #f3f4f6;
-
-      font-weight: 700;
+      margin: 1em 0;
+      padding: 10px 16px;
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      background: color-mix(in srgb, var(--bg-color) 65%, transparent);
+      color: var(--hint-color);
     }
 
     a {
-      color: #2563eb;
-
+      color: var(--link-color);
       text-decoration: none;
     }
 
@@ -435,153 +275,381 @@ export function renderConversationHtml(result) {
       text-decoration: underline;
     }
 
+    /* =========================================
+     * Code Blocks & Inline Code (Strict LTR)
+     * ========================================= */
 
-    /*
-     * =========================================
-     * Images
-     * =========================================
-     */
+    code {
+      direction: ltr;
+      unicode-bidi: isolate;
+      font-family:
+        "Fira Code",
+        "Cascadia Code",
+        Consolas,
+        Monaco,
+        monospace;
+      background: var(--inline-code-bg);
+      color: var(--text-color);
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-size: 0.88em;
+    }
+
+    .code-block {
+      direction: ltr;
+      text-align: left;
+      max-width: 100%;
+      margin: 16px 0;
+      border-radius: 12px;
+      border: 1px solid var(--border-color);
+      background: var(--code-bg);
+      overflow: hidden;
+    }
+
+    .code-block-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 6px 12px;
+      background: var(--code-header-bg);
+      border-bottom: 1px solid var(--border-subtle);
+      direction: ltr;
+    }
+
+    .code-lang {
+      font-family: "Fira Code", monospace;
+      font-size: 0.78rem;
+      font-weight: 500;
+      color: var(--hint-color);
+      text-transform: lowercase;
+    }
+
+    .code-copy-btn {
+      appearance: none;
+      border: 1px solid var(--border-color);
+      background: var(--bg-color);
+      color: var(--text-color);
+      font-family: "Vazirmatn", system-ui, sans-serif;
+      font-size: 0.78rem;
+      font-weight: 600;
+      line-height: 1;
+      min-height: 32px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
+    }
+
+    .code-copy-btn:hover {
+      border-color: var(--link-color);
+      color: var(--link-color);
+    }
+
+    .code-copy-btn:active {
+      transform: scale(0.97);
+    }
+
+    .code-copy-btn:focus-visible {
+      outline: 2px solid var(--link-color);
+      outline-offset: 2px;
+    }
+
+    .code-copy-btn.copied {
+      background: var(--link-color);
+      border-color: var(--link-color);
+      color: var(--button-text-color);
+    }
+
+    pre {
+      direction: ltr;
+      text-align: left;
+      overflow-x: auto;
+      max-width: 100%;
+      -webkit-overflow-scrolling: touch;
+      padding: 14px 16px;
+      margin: 16px 0;
+      background: var(--code-bg);
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      line-height: 1.6;
+    }
+
+    .code-block pre {
+      margin: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+    }
+
+    pre code {
+      background: transparent;
+      padding: 0;
+      border-radius: 0;
+      font-size: 0.87rem;
+      display: block;
+      white-space: pre;
+    }
+
+    /* =========================================
+     * Responsive Tables (Horizontal Scroll)
+     * ========================================= */
+
+    .table-wrap {
+      overflow-x: auto;
+      max-width: 100%;
+      -webkit-overflow-scrolling: touch;
+      margin: 18px 0;
+      border-radius: 12px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-color);
+    }
+
+    .table-wrap table {
+      width: 100%;
+      min-width: max-content;
+      border-collapse: collapse;
+      margin: 0;
+      font-variant-numeric: tabular-nums;
+    }
+
+    th,
+    td {
+      border-bottom: 1px solid var(--border-subtle);
+      border-inline-end: 1px solid var(--border-subtle);
+      padding: 10px 14px;
+      text-align: start;
+      vertical-align: top;
+    }
+
+    tr:last-child td {
+      border-bottom: 0;
+    }
+
+    th:last-child,
+    td:last-child {
+      border-inline-end: 0;
+    }
+
+    th {
+      background: var(--code-header-bg);
+      font-weight: 700;
+      color: var(--text-color);
+    }
+
+    /* =========================================
+     * Media
+     * ========================================= */
 
     .media {
       display: block;
-
-      margin:
-        24px 0 6px;
-
-      padding: 10px;
-
+      margin: 18px 0 6px;
+      padding: 8px;
       text-align: center;
-
-      background: #ffffff;
-
-      border:
-        1px solid #e5e7eb;
-
+      background: var(--bg-color);
+      border: 1px solid var(--border-color);
       border-radius: 14px;
     }
 
-    .media-image {
+    .media-image,
+    .media-video,
+    .message-content img {
       display: block;
-
-      width: auto;
-
       max-width: 100%;
-
       height: auto;
-
       margin: 0 auto;
-
       border-radius: 10px;
     }
 
     .media-video {
-      display: block;
-
       width: 100%;
-
-      max-width: 100%;
-
-      height: auto;
-
-      margin: 0 auto;
-
-      border-radius: 10px;
     }
 
     .message-content img {
-      display: block;
-
-      max-width: 100%;
-
-      height: auto;
-
-      margin:
-        20px auto;
-
-      border-radius: 10px;
+      margin: 16px auto;
     }
 
-
-    /*
-     * =========================================
-     * Math / KaTeX
-     * =========================================
-     */
+    /* =========================================
+     * Math / KaTeX (Strict LTR + Scrollable Display + Tap-to-Copy)
+     * ========================================= */
 
     .math-display {
       direction: ltr;
-
+      unicode-bidi: isolate;
       text-align: center;
-
       overflow-x: auto;
-
       overflow-y: hidden;
+      max-width: 100%;
+      -webkit-overflow-scrolling: touch;
+      margin: 1.15em 0;
+      padding: 10px 12px;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: background-color 150ms ease;
+    }
 
-      margin: 1.4em 0;
+    .math-display:hover,
+    .math-display:focus-visible {
+      background: var(--math-hover-bg);
+      outline: none;
+    }
 
-      padding:
-        0.4em 0;
+    .math-display:focus-visible {
+      box-shadow: 0 0 0 2px var(--link-color);
     }
 
     .math-inline {
       direction: ltr;
-
       unicode-bidi: isolate;
+      display: inline-block;
+      max-width: 100%;
+      overflow-x: auto;
+      vertical-align: middle;
+      padding: 1px 4px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background-color 150ms ease;
+    }
 
-      white-space: nowrap;
+    .math-inline:hover,
+    .math-inline:focus-visible {
+      background: var(--math-hover-bg);
+      outline: none;
+    }
+
+    .math-inline:focus-visible {
+      box-shadow: 0 0 0 2px var(--link-color);
     }
 
     .katex {
-      font-size: 1.05em;
+      direction: ltr;
+      unicode-bidi: isolate;
+      font-size: 1.04em;
+      color: var(--text-color);
     }
 
     .katex-display {
+      direction: ltr;
+      unicode-bidi: isolate;
       margin: 0;
-
-      overflow-x: auto;
-
-      overflow-y: hidden;
-
-      padding:
-        4px 0;
+      padding: 2px 4px;
+      overflow: visible;
+      max-width: none;
+      width: max-content;
+      min-width: 100%;
+      text-align: center;
     }
 
+    .katex-display > .katex {
+      white-space: nowrap;
+      display: inline-block;
+    }
 
-    /*
-     * =========================================
+    /* =========================================
+     * Copy Toast Notification
+     * ========================================= */
+
+    .copy-toast {
+      position: fixed;
+      left: 50%;
+      bottom: max(20px, env(safe-area-inset-bottom));
+      transform: translate(-50%, 16px);
+      opacity: 0;
+      pointer-events: none;
+      z-index: 100;
+      padding: 10px 16px;
+      border-radius: 10px;
+      background: var(--toast-bg);
+      color: var(--toast-text);
+      font-size: 0.85rem;
+      font-weight: 600;
+      direction: ltr;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+      transition: opacity 160ms ease, transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .copy-toast.visible {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+
+    @media (max-width: 600px) {
+      article {
+        padding:
+          max(16px, env(safe-area-inset-top))
+          14px
+          max(64px, env(safe-area-inset-bottom));
+      }
+
+      .message-content {
+        padding: 14px 14px;
+        border-radius: 14px;
+      }
+
+      .code-copy-btn {
+        min-height: 40px;
+        padding: 8px 14px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .copy-toast,
+      .code-copy-btn,
+      .math-inline,
+      .math-display {
+        transition: none;
+      }
+    }
+
+    /* =========================================
      * Print / PDF
-     * =========================================
-     */
+     * ========================================= */
 
     @media print {
+      :root {
+        --bg-color: #ffffff;
+        --text-color: #111827;
+        --secondary-bg: #f8fafc;
+        --hint-color: #4b5563;
+        --link-color: #1d4ed8;
+        --border-color: #d1d5db;
+        --border-subtle: #e5e7eb;
+        --code-bg: #f8fafc;
+        --code-header-bg: #f1f5f9;
+      }
+
       body {
         -webkit-print-color-adjust: exact;
-
         print-color-adjust: exact;
       }
 
+      .code-copy-btn,
+      .copy-toast {
+        display: none !important;
+      }
+
       .message {
-        margin: 20px 0;
-
+        margin: 16px 0;
         break-inside: auto;
-
         page-break-inside: auto;
       }
 
       .message-label {
         break-after: avoid;
-
         page-break-after: avoid;
       }
 
+      .code-block,
       pre,
       blockquote,
+      .table-wrap,
       table,
       tr,
       .media,
       .pdf-math-display {
         break-inside: avoid;
-
         page-break-inside: avoid;
       }
 
@@ -590,56 +658,162 @@ export function renderConversationHtml(result) {
       h3,
       h4 {
         break-after: avoid;
-
         page-break-after: avoid;
       }
     }
-
   </style>
-
 </head>
-
 <body>
 
 <article>
-
   <header>
-
-    <h1>${title}</h1>
-
+    <h1 dir="auto">${title}</h1>
     <div class="source">
-
-      <a
-        href="${sourceUrl}"
-        rel="nofollow"
-      >
-        ${sourceLabel}
-      </a>
-
+      <a href="${sourceUrl}" rel="nofollow noopener noreferrer">${sourceLabel}</a>
     </div>
-
   </header>
 
   <main>
-
     ${messagesHtml}
-
   </main>
-
 </article>
 
-</body>
+<div id="copy-toast" class="copy-toast" role="status" aria-live="polite"></div>
 
+<script>
+(function () {
+  var tg = window.Telegram && window.Telegram.WebApp;
+  function syncTelegramTheme() {
+    if (!tg) return;
+    if (tg.colorScheme === "dark" || tg.colorScheme === "light") {
+      document.documentElement.setAttribute("data-tg-scheme", tg.colorScheme);
+    }
+  }
+  if (tg) {
+    try { tg.ready(); } catch (e) {}
+    try { tg.expand(); } catch (e) {}
+    syncTelegramTheme();
+    try {
+      if (typeof tg.onEvent === "function") {
+        tg.onEvent("themeChanged", syncTelegramTheme);
+      }
+    } catch (e) {}
+  }
+
+  var toastEl = document.getElementById("copy-toast");
+  var toastTimer = null;
+
+  function showToast(message) {
+    if (!toastEl) return;
+    toastEl.textContent = message;
+    toastEl.classList.add("visible");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastEl.classList.remove("visible");
+    }, 2000);
+  }
+
+  function triggerHaptic() {
+    try {
+      if (
+        tg &&
+        typeof tg.isVersionAtLeast === "function" &&
+        tg.isVersionAtLeast("6.1") &&
+        tg.HapticFeedback &&
+        typeof tg.HapticFeedback.notificationOccurred === "function"
+      ) {
+        tg.HapticFeedback.notificationOccurred("success");
+      }
+    } catch (e) {}
+  }
+
+  function copyToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      return navigator.clipboard.writeText(text).catch(function () {
+        return legacyCopy(text);
+      });
+    }
+    return Promise.resolve(legacyCopy(text));
+  }
+
+  function legacyCopy(text) {
+    var textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    textarea.style.pointerEvents = "none";
+    document.body.appendChild(textarea);
+    textarea.select();
+    try {
+      document.execCommand("copy");
+    } catch (e) {}
+    document.body.removeChild(textarea);
+  }
+
+  function handleMathCopy(target) {
+    var encoded = target.getAttribute("data-latex");
+    if (!encoded) return;
+    var rawLatex = encoded;
+    try {
+      rawLatex = decodeURIComponent(encoded);
+    } catch (e) {}
+    copyToClipboard(rawLatex).then(function () {
+      triggerHaptic();
+      showToast("LaTeX copied");
+    });
+  }
+
+  function handleCodeCopy(button) {
+    var container = button.closest(".code-block");
+    var codeEl = container && container.querySelector("pre code");
+    if (!codeEl) return;
+    var codeText = codeEl.textContent || "";
+    copyToClipboard(codeText).then(function () {
+      triggerHaptic();
+      var prevText = button.getAttribute("data-prev-label") || button.textContent;
+      button.setAttribute("data-prev-label", prevText);
+      button.textContent = "کپی شد ✓";
+      button.classList.add("copied");
+      showToast("Code copied");
+      setTimeout(function () {
+        button.textContent = prevText;
+        button.classList.remove("copied");
+      }, 1800);
+    });
+  }
+
+  document.addEventListener("click", function (event) {
+    var copyBtn = event.target.closest && event.target.closest(".code-copy-btn");
+    if (copyBtn) {
+      handleCodeCopy(copyBtn);
+      return;
+    }
+    var mathEl = event.target.closest && event.target.closest("[data-latex]");
+    if (mathEl) {
+      handleMathCopy(mathEl);
+    }
+  });
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    var mathEl = event.target.closest && event.target.closest("[data-latex]");
+    if (mathEl) {
+      event.preventDefault();
+      handleMathCopy(mathEl);
+    }
+  });
+})();
+</script>
+
+</body>
 </html>`;
 }
 
-
 function createDescription(result) {
-  const firstAssistant =
-    result.messages.find(
-      (message) =>
-        message.role === "assistant"
-    );
+  const firstAssistant = result.messages.find(
+    (message) => message.role === "assistant"
+  );
 
   if (!firstAssistant) {
     return result.title;

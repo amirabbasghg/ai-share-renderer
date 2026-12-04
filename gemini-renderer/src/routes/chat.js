@@ -1,3 +1,5 @@
+import { WEB_VIEW_CSP } from "../rendering/conversation.js";
+
 export async function handleChat(url, env) {
   const chatId =
     url.pathname
@@ -29,6 +31,9 @@ export async function handleChat(url, env) {
 
       "Cache-Control":
         "public, max-age=3600",
+
+      "Content-Security-Policy":
+        WEB_VIEW_CSP,
     },
   });
 }

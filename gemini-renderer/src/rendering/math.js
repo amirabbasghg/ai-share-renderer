@@ -1,7 +1,10 @@
+import katex from "katex";
 import {
   escapeHtml,
   escapeAttribute,
 } from "../utils/escape.js";
+
+export const KATEX_VERSION = katex?.version || "0.16.21";
 
 
 const GREEK = {
@@ -928,6 +931,42 @@ function renderExpression(
 }
 
 
+function enforceLtrOnKatexHtml(katexHtml) {
+  return katexHtml
+    .replace(/<span class="katex-display">/g, '<span class="katex-display" dir="ltr">')
+    .replace(/<span class="katex">/g, '<span class="katex" dir="ltr">');
+}
+
+export function renderMathToKatex(expression, display = false) {
+  try {
+    const rendered = katex.renderToString(expression, {
+      displayMode: Boolean(display),
+      throwOnError: true,
+      strict: false,
+      trust: false,
+      output: "htmlAndMathml",
+    });
+    return {
+      html: enforceLtrOnKatexHtml(rendered),
+      usedKatex: true,
+    };
+  } catch {
+    let fallback;
+    try {
+      fallback = renderExpression(expression);
+    } catch {
+      fallback = escapeHtml(expression);
+    }
+    const wrappedFallback = display
+      ? `<span class="katex-display" dir="ltr"><span class="katex" dir="ltr">${fallback}</span></span>`
+      : `<span class="katex" dir="ltr">${fallback}</span>`;
+    return {
+      html: wrappedFallback,
+      usedKatex: false,
+    };
+  }
+}
+
 export function restoreMath(
   html,
   mathItems
@@ -937,26 +976,15 @@ export function restoreMath(
   for (
     const item of mathItems
   ) {
-    let rendered;
-
-    try {
-      rendered =
-        renderExpression(
-          item.expression
-        );
-
-    } catch {
-      rendered =
-        escapeHtml(
-          item.expression
-        );
-    }
-
+    const { html: rendered } = renderMathToKatex(
+      item.expression,
+      Boolean(item.display)
+    );
 
     /*
      * LaTeX اصلی را نگه می‌داریم
-     * تا PDF بتواند آن را دوباره
-     * با KaTeX/MathML رندر کند.
+     * تا هم در وب‌ویو با کلیک کپی شود و هم PDF
+     * بتواند آن را به MathML تبدیل کند.
      */
 
     const encodedLatex =
@@ -964,19 +992,25 @@ export function restoreMath(
         item.expression
       );
 
+    const safeEncoded = escapeAttribute(encodedLatex);
 
     const wrapped =
       item.display
+        ? `<div class="math-display" dir="ltr" data-latex="${safeEncoded}" role="button" tabindex="0" title="Tap to copy LaTeX" aria-label="Copy LaTeX equation">${rendered}</div>`
+        : `<span class="math-inline" dir="ltr" data-latex="${safeEncoded}" role="button" tabindex="0" title="Tap to copy LaTeX" aria-label="Copy LaTeX expression">${rendered}</span>`;
 
-        ? `<div class="math-display" data-latex="${escapeAttribute(encodedLatex)}">${rendered}</div>`
-
-        : `<span class="math-inline" data-latex="${escapeAttribute(encodedLatex)}">${rendered}</span>`;
-
+    if (item.display) {
+      const wrappedParaRe = new RegExp(
+        `<p(?:\\s[^>]*)?>\\s*${item.token}\\s*</p>`,
+        "g"
+      );
+      result = result.replace(wrappedParaRe, () => wrapped);
+    }
 
     result =
       result.replaceAll(
         item.token,
-        wrapped
+        () => wrapped
       );
   }
 

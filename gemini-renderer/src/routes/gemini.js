@@ -1,7 +1,10 @@
 import { extractGemini } from "../gemini/extract.js";
 import { extractChatGpt } from "../chatgpt/extract.js";
 import { isChatGptShareUrl } from "../chatgpt/resolveShare.js";
-import { renderConversationHtml } from "../rendering/conversation.js";
+import {
+  renderConversationHtml,
+  WEB_VIEW_CSP,
+} from "../rendering/conversation.js";
 
 
 export async function handleGemini(url, env) {
@@ -60,6 +63,8 @@ export async function handleGemini(url, env) {
         headers: {
           "Content-Type":
             "text/html; charset=UTF-8",
+          "Content-Security-Policy":
+            WEB_VIEW_CSP,
         },
       });
     }

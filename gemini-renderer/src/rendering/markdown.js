@@ -24,6 +24,22 @@ export function prepareMarkdown(markdown) {
       }
     );
 
+  protectedMarkdown =
+    protectedMarkdown.replace(
+      /`[^`\n]+`/g,
+      (block) => {
+        const token =
+          `INLINECODETOKEN${codeBlocks.length}X`;
+
+        codeBlocks.push({
+          token,
+          block,
+        });
+
+        return token;
+      }
+    );
+
 
   /*
    * =========================================
@@ -219,7 +235,7 @@ export function prepareMarkdown(markdown) {
     protectedMarkdown =
       protectedMarkdown.replace(
         item.token,
-        item.block
+        () => item.block
       );
   }
 
